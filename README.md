@@ -141,8 +141,3 @@ openocd -f openocd.cfg -c "program build/UMH_Controller.elf verify reset exit"
 
 FPGA 侧使用本地 Diamond 启动脚本 `FPGA/run_diamond.cmd`，验收条件见 [FPGA README](FPGA/README.md)。写入 FPGA Flash 后还要执行 [UMH_7_Programmer_Refresh.xcf](FPGA/UMH_7_Programmer_Refresh.xcf)，否则 FPGA 可能仍运行旧镜像。
 
-## 台架与调试
-
-* [umh_probe.py](Utiles/umh_probe.py) 通过 OpenOCD/GDB 读取快照与任务统计；探针会暂停 MCU，流式输出时不要运行。
-* [umh_mod_bench.py](Utiles/umh_mod_bench.py) 通过串口测试调制包络输入和计数器。[uac_tone.ps1](Utiles/uac_tone.ps1) 产生 UAC 测试音，[mic_volume.ps1](Utiles/mic_volume.ps1) 调整 PC 麦克风增益。
-* 读状态优先用 `arm-none-eabi-gdb` 的 `p <符号>`，让 DWARF 解析地址，不要手工按 `nm` 地址读。常用符号有 `umh_usb_audio_stats`、`umh_task_stats`、`umh_bench_cmd`、`umh_bench_status` 和 `umh_bench_arg`。
