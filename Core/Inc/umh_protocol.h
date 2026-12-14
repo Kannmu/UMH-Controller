@@ -17,6 +17,8 @@ typedef enum {
   UMH_MSG_PROFILE            = 0x02,
   UMH_MSG_GET_STATUS         = 0x03,
   UMH_MSG_STATUS              = 0x04,
+  UMH_MSG_GET_SYNC_STATUS     = 0x05,
+  UMH_MSG_SYNC_STATUS         = 0x06,
   UMH_MSG_BLOCK_BEGIN        = 0x10,
   UMH_MSG_BLOCK_DATA         = 0x11,
   UMH_MSG_BLOCK_END          = 0x12,
@@ -53,6 +55,8 @@ typedef enum {
   UMH_MSG_MOTION_STATUS      = 0x67,
   /* Path-rate ease for a running PATH program (4 bytes, see motion_engine.h). */
   UMH_MSG_MOTION_RATE        = 0x68,
+  UMH_MSG_CARRIER_SYNC_CONFIG = 0x69,
+  UMH_MSG_CARRIER_SYNC_STATUS = 0x6A,
   /* Modulated-aperture stream (see Core/Inc/aperture_mod.h).  FEED frames
    * deliberately do not require an ACK: the STM32 consumes envelope bytes from
    * the USB header sequence and keeps the streaming path independent of the
@@ -176,6 +180,8 @@ typedef struct {
   volatile uint32_t write_index;
   volatile uint32_t read_index;
   volatile uint32_t dropped_bytes;
+  volatile uint32_t generation;
+  volatile uint32_t generation_start;
 } umh_rx_ring_t;
 
 typedef struct {
@@ -196,12 +202,17 @@ typedef struct {
   umh_protocol_frame_cb_t callback;
   void *callback_context;
   uint32_t parser_errors;
+  uint32_t rx_generation;
 } umh_protocol_parser_t;
 
 void umh_rx_ring_init(umh_rx_ring_t *ring);
+void umh_rx_ring_new_generation(umh_rx_ring_t *ring);
+uint32_t umh_rx_ring_free(const umh_rx_ring_t *ring);
+uint8_t *umh_rx_ring_reserve(umh_rx_ring_t *ring, uint32_t length);
+void umh_rx_ring_publish(umh_rx_ring_t *ring, uint32_t length);
 uint32_t umh_rx_ring_write(umh_rx_ring_t *ring, const uint8_t *data, uint32_t length);
-uint32_t umh_rx_ring_read(umh_rx_ring_t *ring, uint8_t *data, uint32_t length);
-uint32_t umh_rx_ring_available(const umh_rx_ring_t *ring);
+uint32_t umh_rx_ring_parse(umh_rx_ring_t *ring, umh_protocol_parser_t *parser,
+                           uint32_t budget);
 
 void umh_protocol_parser_init(umh_protocol_parser_t *parser,
                               umh_protocol_frame_cb_t callback,

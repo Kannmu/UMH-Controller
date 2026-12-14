@@ -15,12 +15,6 @@ typedef struct {
   uint8_t tx_buffer[OLED_WIDTH + 1u];
   uint8_t dirty_pages;
   uint8_t initialized;
-  /* Consecutive failed page transfers, and the tick until which the panel is left
-   * alone.  A missing or NACKing display used to cost one full I2C timeout per
-   * page, i.e. up to 800 ms of the UI task per refresh -- and the UI task is also
-   * what dispatches key events, so a dead display looked like dead buttons (the
-   * gun menu never opened even though the long press had been detected).  After a
-   * few failures the refresh backs off instead of retrying at 30 ms intervals. */
   uint8_t failures;
   /* Set after a controller reset: the SSD1315 keeps its own RAM across an MCU
    * reset, so the first refresh must push every page even though the local

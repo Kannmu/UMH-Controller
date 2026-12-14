@@ -1,214 +1,179 @@
 `timescale 1ns/1ps
 
 module tb_fpga_ws2812_link;
-    reg fpga_clk_8m;
-    reg fpga_cs_n;
-    reg spi1_sck;
-    reg spi1_mosi;
-    wire spi1_miso;
+    localparam realtime SPI_HALF_PERIOD = 11.765;
+    localparam integer RESET_CYCLES = 20000;
+    localparam integer CELL_CYCLES = 80;
+    localparam integer FRAME_BITS = 24;
+    localparam integer EXPECTED_FRAMES = 8;
+    localparam [23:0] COLOR_A = 24'hD2_6B_A5;
+    localparam [23:0] COLOR_B = 24'h58_B1_C6;
+    localparam [23:0] COLOR_C = 24'hA7_E2_39;
+    localparam [23:0] COLOR_D = 24'hE1_58_7B;
+
+    reg clk64 = 1'b0;
+    reg fpga_cs_n = 1'b1;
+    reg spi1_sck = 1'b0;
+    reg spi1_mosi = 1'b0;
     wire [83:0] us_tx;
     wire rgb_data;
-    wire mic_clk;
-    reg mic_data_0, mic_data_1;
-    reg spi_mic_cs_n, spi_mic_sck;
-    wire spi_mic_miso;
 
-    // 8 MHz clock generation (125 ns period)
-    initial begin
-        fpga_clk_8m = 0;
-        forever #62.5 fpga_clk_8m = ~fpga_clk_8m;
-    end
+    reg [23:0] expected_grb [0:EXPECTED_FRAMES-1];
+    realtime frame_start [0:EXPECTED_FRAMES-1];
+    realtime last_spi_sample;
+    integer cycles = 0;
+    integer frame_count = 0;
+    integer pulse_count = 0;
+    integer last_rise = 0;
+    integer last_fall = 0;
+    integer gap_cycles, wanted_high;
+    reg previous_rgb = 1'b0;
 
-    // SPI clock generation: 42.5 MHz max, use 20 MHz (50 ns period)
-    initial begin
-        spi1_sck = 0;
-        forever #25 spi1_sck = ~spi1_sck;
-    end
+    always #7.8125 clk64 = ~clk64;
 
-    // Instantiate FPGA top module
     umh_fpga_top dut (
-        .fpga_clk_8m(fpga_clk_8m),
-        .fpga_cs_n(fpga_cs_n),
-        .spi1_sck(spi1_sck),
-        .spi1_mosi(spi1_mosi),
-        .spi1_miso(spi1_miso),
-        .us_tx(us_tx),
-        .rgb_data(rgb_data),
-        .mic_clk(mic_clk),
-        .mic_data_0(mic_data_0),
-        .mic_data_1(mic_data_1),
-        .spi_mic_cs_n(spi_mic_cs_n),
-        .spi_mic_sck(spi_mic_sck),
-        .spi_mic_miso(spi_mic_miso)
+        .fpga_clk_8m(clk64), .fpga_cs_n(fpga_cs_n),
+        .spi1_sck(spi1_sck), .spi1_mosi(spi1_mosi), .spi1_miso(),
+        .us_tx(us_tx), .rgb_data(rgb_data), .mic_clk(),
+        .mic_data_0(1'b0), .mic_data_1(1'b0),
+        .spi_mic_cs_n(1'b1), .spi_mic_sck(1'b0), .spi_mic_miso()
     );
 
-    // SPI byte transmission task
-    task spi_send_byte;
-        input [7:0] data;
-        integer i;
+    always @(negedge clk64) begin
+        cycles = cycles + 1;
+        if (us_tx !== 84'd0) $fatal(1, "LED-only traffic changed us_tx to %h", us_tx);
+        if (rgb_data !== 1'b0 && rgb_data !== 1'b1) $fatal(1, "RGB_DATA is unknown");
+
+        if (rgb_data && !previous_rgb) begin
+            if (pulse_count >= EXPECTED_FRAMES * FRAME_BITS)
+                $fatal(1, "unexpected WS2812 pulse after all expected frames");
+            if (pulse_count % FRAME_BITS == 0) begin
+                gap_cycles = cycles - last_fall;
+                if (gap_cycles < RESET_CYCLES)
+                    $fatal(1, "frame %0d reset low was %0d clocks", frame_count + 1, gap_cycles);
+                if ((frame_count % 2) == 1 && gap_cycles > RESET_CYCLES + CELL_CYCLES + 4)
+                    $fatal(1, "frame %0d repeat took %0d low clocks", frame_count + 1, gap_cycles);
+                frame_start[frame_count] = $realtime;
+                frame_count = frame_count + 1;
+            end else if (cycles - last_rise != CELL_CYCLES) begin
+                $fatal(1, "frame %0d bit %0d started after %0d clocks, expected %0d",
+                       frame_count, pulse_count % FRAME_BITS, cycles - last_rise, CELL_CYCLES);
+            end
+            last_rise = cycles;
+        end else if (!rgb_data && previous_rgb) begin
+            wanted_high = expected_grb[frame_count-1][FRAME_BITS-1-(pulse_count % FRAME_BITS)] ? 40 : 20;
+            if (cycles - last_rise != wanted_high)
+                $fatal(1, "frame %0d GRB %06h bit %0d: high for %0d clocks, expected %0d",
+                       frame_count, expected_grb[frame_count-1], pulse_count % FRAME_BITS,
+                       cycles - last_rise, wanted_high);
+            pulse_count = pulse_count + 1;
+            last_fall = cycles;
+        end
+        previous_rgb = rgb_data;
+    end
+
+    task spi_byte(input [7:0] value);
+        integer bit_index;
         begin
-            for (i = 7; i >= 0; i = i - 1) begin
-                @(negedge spi1_sck);
-                spi1_mosi = data[i];
+            for (bit_index = 7; bit_index >= 0; bit_index = bit_index - 1) begin
+                spi1_mosi = value[bit_index];
+                #(SPI_HALF_PERIOD) spi1_sck = 1'b1;
+                last_spi_sample = $realtime;
+                #(SPI_HALF_PERIOD) spi1_sck = 1'b0;
             end
         end
     endtask
 
-    // SPI WS2812 command transmission
-    task send_ws2812_command;
-        input [7:0] r, g, b;
-        integer i;
+    task send_rgb(input [7:0] command, input [23:0] grb);
+        integer n;
         begin
-            fpga_cs_n = 1;
-            #1000;
-            fpga_cs_n = 0;
-            #100;
-
-            // Header
-            spi_send_byte(8'h13);  // Command: WS2812
-            spi_send_byte(8'h01);  // Version
-            spi_send_byte(8'h00);  // Transaction sequence[0]
-            spi_send_byte(8'h00);  // Transaction sequence[1]
-            spi_send_byte(8'h00);  // Transaction sequence[2]
-            spi_send_byte(8'h00);  // Transaction sequence[3]
-            spi_send_byte(8'h00);  // Frame sequence[0]
-            spi_send_byte(8'h00);  // Frame sequence[1]
-            spi_send_byte(8'h00);  // Frame sequence[2]
-            spi_send_byte(8'h00);  // Frame sequence[3]
-            spi_send_byte(8'h00);  // Deadline[0-7]
-            spi_send_byte(8'h00);
-            spi_send_byte(8'h00);
-            spi_send_byte(8'h00);
-            spi_send_byte(8'h00);
-            spi_send_byte(8'h00);
-            spi_send_byte(8'h00);
-            spi_send_byte(8'h00);
-            spi_send_byte(8'h02);  // Update flags[0] = 0x02 (RGB only)
-            spi_send_byte(8'h00);  // Update flags[1]
-            // Bitmap (11 bytes of 0x00)
-            for (i = 0; i < 11; i = i + 1) begin
-                spi_send_byte(8'h00);
+            fpga_cs_n = 1'b0;
+            #(SPI_HALF_PERIOD);
+            for (n = 0; n < 36; n = n + 1) begin
+                case (n)
+                    0:      spi_byte(command);
+                    1:      spi_byte(8'h01);
+                    18:     spi_byte(8'h02);
+                    31:     spi_byte(8'h0f);
+                    default: spi_byte(8'd0);
+                endcase
             end
-            spi_send_byte(8'h00);  // RGB bitmap
-            spi_send_byte(8'h00);  // Digital mask
-            spi_send_byte(8'h00);  // Digital state
-            spi_send_byte(8'h00);  // Extension length[0]
-            spi_send_byte(8'h00);  // Extension length[1]
-
-            // RGB data: 4 LEDs x 3 bytes
-            spi_send_byte(r);  // LED 0 R
-            spi_send_byte(g);  // LED 0 G
-            spi_send_byte(b);  // LED 0 B
-            spi_send_byte(r);  // LED 1 R
-            spi_send_byte(g);  // LED 1 G
-            spi_send_byte(b);  // LED 1 B
-            spi_send_byte(r);  // LED 2 R
-            spi_send_byte(g);  // LED 2 G
-            spi_send_byte(b);  // LED 2 B
-            spi_send_byte(r);  // LED 3 R
-            spi_send_byte(g);  // LED 3 G
-            spi_send_byte(b);  // LED 3 B
-
-            #1000;
-            fpga_cs_n = 1;
-            #5000;
+            repeat (4) begin
+                spi_byte(grb[15:8]);
+                spi_byte(grb[23:16]);
+                spi_byte(grb[7:0]);
+            end
+            #(SPI_HALF_PERIOD) fpga_cs_n = 1'b1;
         end
     endtask
 
-    // STOP command
-    task send_stop_command;
-        integer i;
+    task check_fast_start(input integer index, input realtime command_end);
+        realtime latency;
         begin
-            fpga_cs_n = 1;
-            #1000;
-            fpga_cs_n = 0;
-            #100;
-
-            spi_send_byte(8'h11);  // Command: STOP
-            spi_send_byte(8'h01);  // Version
-            // Transaction sequence
-            for (i = 0; i < 4; i = i + 1) spi_send_byte(8'h00);
-            // Frame sequence
-            for (i = 0; i < 4; i = i + 1) spi_send_byte(8'h00);
-            // Deadline
-            for (i = 0; i < 8; i = i + 1) spi_send_byte(8'h00);
-            // Update flags
-            spi_send_byte(8'h00);
-            spi_send_byte(8'h00);
-            // Bitmap (11 bytes)
-            for (i = 0; i < 11; i = i + 1) spi_send_byte(8'h00);
-            // RGB bitmap, digital mask, digital state
-            spi_send_byte(8'h00);
-            spi_send_byte(8'h00);
-            spi_send_byte(8'h00);
-            // Extension length
-            spi_send_byte(8'h00);
-            spi_send_byte(8'h00);
-
-            #1000;
-            fpga_cs_n = 1;
-            #5000;
+            fork : await_first_pulse
+                begin
+                    wait (frame_count > index);
+                end
+                begin
+                    #1000;
+                    $fatal(1, "frame %0d did not start within 1 us after qualified idle", index + 1);
+                end
+            join_any
+            disable await_first_pulse;
+            latency = frame_start[index] - command_end;
+            if (latency < 0.0 || latency >= 1000.0)
+                $fatal(1, "frame %0d first-pulse latency was %0.3f ns", index + 1, latency);
+            $display("frame %0d first-pulse latency: %0.3f ns", index + 1, latency);
         end
     endtask
 
-    // Test sequence
-    initial begin
-        $dumpfile("tb_fpga_ws2812_link.vcd");
-        $dumpvars(0, tb_fpga_ws2812_link);
-        $dumpvars(0, dut.ws2812_enable);
-        $dumpvars(0, dut.rgb_hold);
-
-        // Initialize
-        fpga_cs_n = 1;
-        spi1_mosi = 0;
-        mic_data_0 = 0;
-        mic_data_1 = 0;
-        spi_mic_cs_n = 1;
-        spi_mic_sck = 0;
-
-        // Wait for PLL lock
-        #10000;
-
-        $display("Test 1: Send RED command");
-        send_ws2812_command(8'd255, 8'd0, 8'd0);
-        #200000;
-
-        $display("Test 2: Send GREEN command");
-        send_ws2812_command(8'd0, 8'd255, 8'd0);
-        #200000;
-
-        $display("Test 3: Send BLUE command");
-        send_ws2812_command(8'd0, 8'd0, 8'd255);
-        #200000;
-
-        $display("Test 4: Send WHITE command");
-        send_ws2812_command(8'd255, 8'd255, 8'd255);
-        #200000;
-
-        $display("Test 5: Send STOP command (should turn off LEDs)");
-        send_stop_command();
-        #200000;
-
-        $display("Test 6: Send RED command again");
-        send_ws2812_command(8'd255, 8'd0, 8'd0);
-        #200000;
-
-        $display("Simulation completed successfully");
-        $finish;
-    end
-
-    // Monitor WS2812 enable and RGB values
-    always @(posedge dut.fpga_clk) begin
-        if (dut.ws2812_enable !== dut.ws2812_enable) begin
-            $display("Time %t: WS2812 enable changed to %b", $time, dut.ws2812_enable);
+    task check_quiet_after(input integer frames);
+        begin
+            wait (pulse_count >= frames * FRAME_BITS);
+            #330000;
+            if (frame_count != frames || pulse_count != frames * FRAME_BITS || rgb_data !== 1'b0)
+                $fatal(1, "expected silence after %0d frames, got %0d starts and %0d pulses",
+                       frames, frame_count, pulse_count);
         end
-    end
+    endtask
 
-    // Timeout watchdog
     initial begin
-        #5000000;
-        $display("ERROR: Simulation timeout!");
+        expected_grb[0] = COLOR_A;
+        expected_grb[1] = COLOR_A;
+        expected_grb[2] = COLOR_B;
+        expected_grb[3] = COLOR_B;
+        expected_grb[4] = COLOR_C;
+        expected_grb[5] = COLOR_D;
+        expected_grb[6] = 24'd0;
+        expected_grb[7] = 24'd0;
+
+        check_quiet_after(0);
+        send_rgb(8'h13, COLOR_A);
+        check_fast_start(0, last_spi_sample);
+        check_quiet_after(2);
+
+        send_rgb(8'h10, COLOR_B);
+        check_fast_start(2, last_spi_sample);
+        check_quiet_after(4);
+
+        send_rgb(8'h13, COLOR_C);
+        check_fast_start(4, last_spi_sample);
+        #4000;
+        send_rgb(8'h10, COLOR_D);
+        if (pulse_count <= 4 * FRAME_BITS || pulse_count >= 5 * FRAME_BITS)
+            $fatal(1, "replacement command did not finish during frame 5");
+        check_quiet_after(6);
+
+        send_rgb(8'h13, 24'd0);
+        check_fast_start(6, last_spi_sample);
+        check_quiet_after(EXPECTED_FRAMES);
+
+        $display("PASS: 42.5 MHz SPI RGB commands, eight complete GRB frames, reset gaps, in-flight update, and quiet us_tx");
         $finish;
     end
 
+    initial begin
+        #4000000;
+        $fatal(1, "simulation timed out after %0d frames and %0d pulses", frame_count, pulse_count);
+    end
 endmodule

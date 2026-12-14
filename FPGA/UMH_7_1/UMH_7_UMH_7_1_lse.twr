@@ -1,6 +1,6 @@
 --------------------------------------------------------------------------------
 Lattice Synthesis Timing Report, Version  
-Tue Oct 27 21:38:38 2026
+Thu Oct 29 14:18:30 2026
 
 Copyright (c) 1991-1994 by NeoCAD Inc. All rights reserved.
 Copyright (c) 1995 AT&T Corp.   All rights reserved.
@@ -19,276 +19,276 @@ Report level:    verbose report, limited to 3 items per constraint
 
 ================================================================================
 Constraint: create_clock -period 1000.000000 -name clk2 [get_nets spi_mic_sck_c]
-            598 items scored, 0 timing errors detected.
+            432 items scored, 0 timing errors detected.
 --------------------------------------------------------------------------------
 
 
-Passed:  The following path meets requirements by 991.189ns
+Passed:  The following path meets requirements by 992.563ns
 
  Logical Details:  Cell type  Pin type       Cell name  (clock net +/-)
 
-   Source:         FD1P3DX    CK             \mic_stream_i/bit_count_i0  (from spi_mic_sck_c +)
-   Destination:    FD1P3DX    SP             \mic_stream_i/bit_count_i0  (to spi_mic_sck_c -)
+   Source:         FD1S3DX    CK             \mic_stream_i/bit_index_3134__i1  (from spi_mic_sck_c +)
+   Destination:    FD1P3BX    SP             \mic_stream_i/record_index_FSM__i0  (to spi_mic_sck_c -)
 
-   Delay:                   8.526ns  (22.6% logic, 77.4% route), 4 logic levels.
+   Delay:                   7.152ns  (26.9% logic, 73.1% route), 4 logic levels.
 
  Constraint Details:
 
-      8.526ns data_path \mic_stream_i/bit_count_i0 to \mic_stream_i/bit_count_i0 meets
+      7.152ns data_path \mic_stream_i/bit_index_3134__i1 to \mic_stream_i/record_index_FSM__i0 meets
     1000.000ns delay constraint less
-      0.285ns LCE_S requirement (totaling 999.715ns) by 991.189ns
+      0.285ns LCE_S requirement (totaling 999.715ns) by 992.563ns
 
- Path Details: \mic_stream_i/bit_count_i0 to \mic_stream_i/bit_count_i0
+ Path Details: \mic_stream_i/bit_index_3134__i1 to \mic_stream_i/record_index_FSM__i0
 
    Name    Fanout   Delay (ns)          Pins               Resource(Cell.Net)
-L_CO        ---     0.444             CK to Q              \mic_stream_i/bit_count_i0 (from spi_mic_sck_c)
-Route        20   e 1.885                                  \mic_stream_i/bit_count[0]
-LUT4        ---     0.493              A to Z              \mic_stream_i/i5_4_lut
-Route         1   e 0.941                                  \mic_stream_i/n12
-LUT4        ---     0.493              B to Z              \mic_stream_i/i15454_4_lut
-Route        74   e 2.275                                  \mic_stream_i/sck_N_3140_enable_72
-LUT4        ---     0.493              B to Z              \mic_stream_i/i15443_3_lut
-Route         7   e 1.502                                  \mic_stream_i/sck_N_3140_enable_8
+L_CO        ---     0.444             CK to Q              \mic_stream_i/bit_index_3134__i1 (from spi_mic_sck_c)
+Route        11   e 1.689                                  \mic_stream_i/bit_index[1]
+LUT4        ---     0.493              B to Z              \mic_stream_i/i1_2_lut
+Route         2   e 1.141                                  \mic_stream_i/n37
+LUT4        ---     0.493              C to Z              \mic_stream_i/i2_3_lut_4_lut
+Route         2   e 1.141                                  \mic_stream_i/n20121
+LUT4        ---     0.493              A to Z              \mic_stream_i/i15004_2_lut
+Route         3   e 1.258                                  \mic_stream_i/sck_N_3068_enable_3
                   --------
-                    8.526  (22.6% logic, 77.4% route), 4 logic levels.
+                    7.152  (26.9% logic, 73.1% route), 4 logic levels.
 
 
-Passed:  The following path meets requirements by 991.189ns
+Passed:  The following path meets requirements by 992.563ns
 
  Logical Details:  Cell type  Pin type       Cell name  (clock net +/-)
 
-   Source:         FD1P3DX    CK             \mic_stream_i/bit_count_i0  (from spi_mic_sck_c +)
-   Destination:    FD1P3DX    SP             \mic_stream_i/bit_count_i6  (to spi_mic_sck_c -)
+   Source:         FD1S3DX    CK             \mic_stream_i/bit_index_3134__i1  (from spi_mic_sck_c +)
+   Destination:    FD1P3DX    SP             \mic_stream_i/record_index_FSM__i1  (to spi_mic_sck_c -)
 
-   Delay:                   8.526ns  (22.6% logic, 77.4% route), 4 logic levels.
+   Delay:                   7.152ns  (26.9% logic, 73.1% route), 4 logic levels.
 
  Constraint Details:
 
-      8.526ns data_path \mic_stream_i/bit_count_i0 to \mic_stream_i/bit_count_i6 meets
+      7.152ns data_path \mic_stream_i/bit_index_3134__i1 to \mic_stream_i/record_index_FSM__i1 meets
     1000.000ns delay constraint less
-      0.285ns LCE_S requirement (totaling 999.715ns) by 991.189ns
+      0.285ns LCE_S requirement (totaling 999.715ns) by 992.563ns
 
- Path Details: \mic_stream_i/bit_count_i0 to \mic_stream_i/bit_count_i6
+ Path Details: \mic_stream_i/bit_index_3134__i1 to \mic_stream_i/record_index_FSM__i1
 
    Name    Fanout   Delay (ns)          Pins               Resource(Cell.Net)
-L_CO        ---     0.444             CK to Q              \mic_stream_i/bit_count_i0 (from spi_mic_sck_c)
-Route        20   e 1.885                                  \mic_stream_i/bit_count[0]
-LUT4        ---     0.493              A to Z              \mic_stream_i/i5_4_lut
-Route         1   e 0.941                                  \mic_stream_i/n12
-LUT4        ---     0.493              B to Z              \mic_stream_i/i15454_4_lut
-Route        74   e 2.275                                  \mic_stream_i/sck_N_3140_enable_72
-LUT4        ---     0.493              B to Z              \mic_stream_i/i15443_3_lut
-Route         7   e 1.502                                  \mic_stream_i/sck_N_3140_enable_8
+L_CO        ---     0.444             CK to Q              \mic_stream_i/bit_index_3134__i1 (from spi_mic_sck_c)
+Route        11   e 1.689                                  \mic_stream_i/bit_index[1]
+LUT4        ---     0.493              B to Z              \mic_stream_i/i1_2_lut
+Route         2   e 1.141                                  \mic_stream_i/n37
+LUT4        ---     0.493              C to Z              \mic_stream_i/i2_3_lut_4_lut
+Route         2   e 1.141                                  \mic_stream_i/n20121
+LUT4        ---     0.493              A to Z              \mic_stream_i/i15004_2_lut
+Route         3   e 1.258                                  \mic_stream_i/sck_N_3068_enable_3
                   --------
-                    8.526  (22.6% logic, 77.4% route), 4 logic levels.
+                    7.152  (26.9% logic, 73.1% route), 4 logic levels.
 
 
-Passed:  The following path meets requirements by 991.189ns
+Passed:  The following path meets requirements by 992.563ns
 
  Logical Details:  Cell type  Pin type       Cell name  (clock net +/-)
 
-   Source:         FD1P3DX    CK             \mic_stream_i/bit_count_i0  (from spi_mic_sck_c +)
-   Destination:    FD1P3DX    SP             \mic_stream_i/bit_count_i5  (to spi_mic_sck_c -)
+   Source:         FD1S3DX    CK             \mic_stream_i/bit_index_3134__i1  (from spi_mic_sck_c +)
+   Destination:    FD1P3DX    SP             \mic_stream_i/record_index_FSM__i2  (to spi_mic_sck_c -)
 
-   Delay:                   8.526ns  (22.6% logic, 77.4% route), 4 logic levels.
+   Delay:                   7.152ns  (26.9% logic, 73.1% route), 4 logic levels.
 
  Constraint Details:
 
-      8.526ns data_path \mic_stream_i/bit_count_i0 to \mic_stream_i/bit_count_i5 meets
+      7.152ns data_path \mic_stream_i/bit_index_3134__i1 to \mic_stream_i/record_index_FSM__i2 meets
     1000.000ns delay constraint less
-      0.285ns LCE_S requirement (totaling 999.715ns) by 991.189ns
+      0.285ns LCE_S requirement (totaling 999.715ns) by 992.563ns
 
- Path Details: \mic_stream_i/bit_count_i0 to \mic_stream_i/bit_count_i5
+ Path Details: \mic_stream_i/bit_index_3134__i1 to \mic_stream_i/record_index_FSM__i2
 
    Name    Fanout   Delay (ns)          Pins               Resource(Cell.Net)
-L_CO        ---     0.444             CK to Q              \mic_stream_i/bit_count_i0 (from spi_mic_sck_c)
-Route        20   e 1.885                                  \mic_stream_i/bit_count[0]
-LUT4        ---     0.493              A to Z              \mic_stream_i/i5_4_lut
-Route         1   e 0.941                                  \mic_stream_i/n12
-LUT4        ---     0.493              B to Z              \mic_stream_i/i15454_4_lut
-Route        74   e 2.275                                  \mic_stream_i/sck_N_3140_enable_72
-LUT4        ---     0.493              B to Z              \mic_stream_i/i15443_3_lut
-Route         7   e 1.502                                  \mic_stream_i/sck_N_3140_enable_8
+L_CO        ---     0.444             CK to Q              \mic_stream_i/bit_index_3134__i1 (from spi_mic_sck_c)
+Route        11   e 1.689                                  \mic_stream_i/bit_index[1]
+LUT4        ---     0.493              B to Z              \mic_stream_i/i1_2_lut
+Route         2   e 1.141                                  \mic_stream_i/n37
+LUT4        ---     0.493              C to Z              \mic_stream_i/i2_3_lut_4_lut
+Route         2   e 1.141                                  \mic_stream_i/n20121
+LUT4        ---     0.493              A to Z              \mic_stream_i/i15004_2_lut
+Route         3   e 1.258                                  \mic_stream_i/sck_N_3068_enable_3
                   --------
-                    8.526  (22.6% logic, 77.4% route), 4 logic levels.
+                    7.152  (26.9% logic, 73.1% route), 4 logic levels.
 
-Report: 8.811 ns is the maximum delay for this constraint.
+Report: 7.437 ns is the maximum delay for this constraint.
 
 
 
 ================================================================================
 Constraint: create_clock -period 1000.000000 -name clk1 [get_nets spi1_sck_c]
-            2955 items scored, 0 timing errors detected.
+            4096 items scored, 0 timing errors detected.
 --------------------------------------------------------------------------------
 
 
-Passed:  The following path meets requirements by 978.927ns
-
- Logical Details:  Cell type  Pin type       Cell name  (clock net +/-)
-
-   Source:         FD1P3AX    CK             spi_command_i0_i7  (from spi1_sck_c +)
-   Destination:    FD1P3IX    CD             rgb_values_complete_spi_1241  (to spi1_sck_c +)
-
-   Delay:                  20.913ns  (29.2% logic, 70.8% route), 13 logic levels.
-
- Constraint Details:
-
-     20.913ns data_path spi_command_i0_i7 to rgb_values_complete_spi_1241 meets
-    1000.000ns delay constraint less
-      0.160ns L_S requirement (totaling 999.840ns) by 978.927ns
-
- Path Details: spi_command_i0_i7 to rgb_values_complete_spi_1241
-
-   Name    Fanout   Delay (ns)          Pins               Resource(Cell.Net)
-L_CO        ---     0.444             CK to Q              spi_command_i0_i7 (from spi1_sck_c)
-Route         4   e 1.398                                  spi_command[7]
-LUT4        ---     0.493              A to Z              i14938_2_lut
-Route         4   e 1.340                                  n13_adj_3191
-LUT4        ---     0.493              A to Z              i1_2_lut_4_lut_adj_157
-Route         3   e 1.258                                  n17015
-LUT4        ---     0.493              C to Z              i15421_2_lut_3_lut
-Route         4   e 1.340                                  spi_audio_read_cmd
-LUT4        ---     0.493              A to Z              n20772_bdd_4_lut_16613
-Route         1   e 0.941                                  n28007
-LUT4        ---     0.493              A to Z              pwr_bdd_2_lut_16551
-Route         1   e 0.020                                  n28008
-MUXL5       ---     0.233           BLUT to Z              i16518
-Route         1   e 0.941                                  n28009
-LUT4        ---     0.493              D to Z              n20772_bdd_2_lut_3_lut_4_lut
-Route         1   e 0.941                                  n28010
-LUT4        ---     0.493              D to Z              i1_3_lut_4_lut
-Route        14   e 1.807                                  compact_end
-LUT4        ---     0.493              A to Z              i9919_4_lut
-Route         2   e 1.141                                  frame_end
-LUT4        ---     0.493              C to Z              i1_2_lut_3_lut_adj_348
-Route         5   e 1.405                                  spi1_sck_c_enable_53
-LUT4        ---     0.493              B to Z              i2_3_lut_adj_324
-Route         4   e 1.340                                  spi1_sck_c_enable_161
-LUT4        ---     0.493              A to Z              i6954_2_lut
-Route         1   e 0.941                                  n17802
-                  --------
-                   20.913  (29.2% logic, 70.8% route), 13 logic levels.
-
-
-Passed:  The following path meets requirements by 978.927ns
-
- Logical Details:  Cell type  Pin type       Cell name  (clock net +/-)
-
-   Source:         FD1P3AX    CK             spi_command_i0_i6  (from spi1_sck_c +)
-   Destination:    FD1P3IX    CD             rgb_values_complete_spi_1241  (to spi1_sck_c +)
-
-   Delay:                  20.913ns  (29.2% logic, 70.8% route), 13 logic levels.
-
- Constraint Details:
-
-     20.913ns data_path spi_command_i0_i6 to rgb_values_complete_spi_1241 meets
-    1000.000ns delay constraint less
-      0.160ns L_S requirement (totaling 999.840ns) by 978.927ns
-
- Path Details: spi_command_i0_i6 to rgb_values_complete_spi_1241
-
-   Name    Fanout   Delay (ns)          Pins               Resource(Cell.Net)
-L_CO        ---     0.444             CK to Q              spi_command_i0_i6 (from spi1_sck_c)
-Route         4   e 1.398                                  spi_command[6]
-LUT4        ---     0.493              B to Z              i14938_2_lut
-Route         4   e 1.340                                  n13_adj_3191
-LUT4        ---     0.493              A to Z              i1_2_lut_4_lut_adj_157
-Route         3   e 1.258                                  n17015
-LUT4        ---     0.493              C to Z              i15421_2_lut_3_lut
-Route         4   e 1.340                                  spi_audio_read_cmd
-LUT4        ---     0.493              A to Z              n20772_bdd_4_lut_16613
-Route         1   e 0.941                                  n28007
-LUT4        ---     0.493              A to Z              pwr_bdd_2_lut_16551
-Route         1   e 0.020                                  n28008
-MUXL5       ---     0.233           BLUT to Z              i16518
-Route         1   e 0.941                                  n28009
-LUT4        ---     0.493              D to Z              n20772_bdd_2_lut_3_lut_4_lut
-Route         1   e 0.941                                  n28010
-LUT4        ---     0.493              D to Z              i1_3_lut_4_lut
-Route        14   e 1.807                                  compact_end
-LUT4        ---     0.493              A to Z              i9919_4_lut
-Route         2   e 1.141                                  frame_end
-LUT4        ---     0.493              C to Z              i1_2_lut_3_lut_adj_348
-Route         5   e 1.405                                  spi1_sck_c_enable_53
-LUT4        ---     0.493              B to Z              i2_3_lut_adj_324
-Route         4   e 1.340                                  spi1_sck_c_enable_161
-LUT4        ---     0.493              A to Z              i6954_2_lut
-Route         1   e 0.941                                  n17802
-                  --------
-                   20.913  (29.2% logic, 70.8% route), 13 logic levels.
-
-
-Passed:  The following path meets requirements by 979.009ns
+Passed:  The following path meets requirements by 978.749ns
 
  Logical Details:  Cell type  Pin type       Cell name  (clock net +/-)
 
    Source:         FD1P3AX    CK             spi_command_i0_i5  (from spi1_sck_c +)
    Destination:    FD1P3IX    CD             rgb_values_complete_spi_1241  (to spi1_sck_c +)
 
-   Delay:                  20.831ns  (29.3% logic, 70.7% route), 13 logic levels.
+   Delay:                  21.091ns  (28.9% logic, 71.1% route), 13 logic levels.
 
  Constraint Details:
 
-     20.831ns data_path spi_command_i0_i5 to rgb_values_complete_spi_1241 meets
+     21.091ns data_path spi_command_i0_i5 to rgb_values_complete_spi_1241 meets
     1000.000ns delay constraint less
-      0.160ns L_S requirement (totaling 999.840ns) by 979.009ns
+      0.160ns L_S requirement (totaling 999.840ns) by 978.749ns
 
  Path Details: spi_command_i0_i5 to rgb_values_complete_spi_1241
 
    Name    Fanout   Delay (ns)          Pins               Resource(Cell.Net)
 L_CO        ---     0.444             CK to Q              spi_command_i0_i5 (from spi1_sck_c)
 Route         6   e 1.515                                  spi_command[5]
-LUT4        ---     0.493              A to Z              i1_2_lut_adj_278
-Route         2   e 1.141                                  n17018
-LUT4        ---     0.493              B to Z              i1_2_lut_4_lut_adj_157
-Route         3   e 1.258                                  n17015
-LUT4        ---     0.493              C to Z              i15421_2_lut_3_lut
-Route         4   e 1.340                                  spi_audio_read_cmd
-LUT4        ---     0.493              A to Z              n20772_bdd_4_lut_16613
-Route         1   e 0.941                                  n28007
-LUT4        ---     0.493              A to Z              pwr_bdd_2_lut_16551
-Route         1   e 0.020                                  n28008
-MUXL5       ---     0.233           BLUT to Z              i16518
-Route         1   e 0.941                                  n28009
-LUT4        ---     0.493              D to Z              n20772_bdd_2_lut_3_lut_4_lut
-Route         1   e 0.941                                  n28010
-LUT4        ---     0.493              D to Z              i1_3_lut_4_lut
-Route        14   e 1.807                                  compact_end
-LUT4        ---     0.493              A to Z              i9919_4_lut
+LUT4        ---     0.493              A to Z              i1_2_lut_3_lut_4_lut_adj_200
+Route         5   e 1.405                                  n14_adj_3313
+LUT4        ---     0.493              A to Z              i1_2_lut_3_lut_adj_168
+Route         4   e 1.340                                  n17198
+LUT4        ---     0.493              C to Z              i14940_2_lut_3_lut
+Route         3   e 1.258                                  spi_audio_read_cmd
+LUT4        ---     0.493              A to Z              n20469_bdd_4_lut_16138
+Route         1   e 0.941                                  n27798
+LUT4        ---     0.493              A to Z              pwr_bdd_2_lut_16139
+Route         1   e 0.020                                  n27799
+MUXL5       ---     0.233           BLUT to Z              i16116
+Route         1   e 0.941                                  n27800
+LUT4        ---     0.493              D to Z              n20469_bdd_2_lut_3_lut_4_lut
+Route         1   e 0.941                                  n27801
+LUT4        ---     0.493              C to Z              i1_3_lut_adj_273
+Route        13   e 1.803                                  compact_end
+LUT4        ---     0.493              A to Z              i9504_4_lut
 Route         2   e 1.141                                  frame_end
-LUT4        ---     0.493              C to Z              i1_2_lut_3_lut_adj_348
-Route         5   e 1.405                                  spi1_sck_c_enable_53
-LUT4        ---     0.493              B to Z              i2_3_lut_adj_324
+LUT4        ---     0.493              C to Z              i1_2_lut_3_lut_adj_285
+Route         5   e 1.405                                  spi1_sck_c_enable_46
+LUT4        ---     0.493              B to Z              i2_3_lut_adj_244
 Route         4   e 1.340                                  spi1_sck_c_enable_161
-LUT4        ---     0.493              A to Z              i6954_2_lut
-Route         1   e 0.941                                  n17802
+LUT4        ---     0.493              A to Z              i7036_2_lut
+Route         1   e 0.941                                  n17981
                   --------
-                   20.831  (29.3% logic, 70.7% route), 13 logic levels.
+                   21.091  (28.9% logic, 71.1% route), 13 logic levels.
 
-Report: 21.073 ns is the maximum delay for this constraint.
+
+Passed:  The following path meets requirements by 978.749ns
+
+ Logical Details:  Cell type  Pin type       Cell name  (clock net +/-)
+
+   Source:         FD1P3AX    CK             spi_command_i0_i4  (from spi1_sck_c +)
+   Destination:    FD1P3IX    CD             rgb_values_complete_spi_1241  (to spi1_sck_c +)
+
+   Delay:                  21.091ns  (28.9% logic, 71.1% route), 13 logic levels.
+
+ Constraint Details:
+
+     21.091ns data_path spi_command_i0_i4 to rgb_values_complete_spi_1241 meets
+    1000.000ns delay constraint less
+      0.160ns L_S requirement (totaling 999.840ns) by 978.749ns
+
+ Path Details: spi_command_i0_i4 to rgb_values_complete_spi_1241
+
+   Name    Fanout   Delay (ns)          Pins               Resource(Cell.Net)
+L_CO        ---     0.444             CK to Q              spi_command_i0_i4 (from spi1_sck_c)
+Route         6   e 1.515                                  spi_command[4]
+LUT4        ---     0.493              B to Z              i1_2_lut_3_lut_4_lut_adj_200
+Route         5   e 1.405                                  n14_adj_3313
+LUT4        ---     0.493              A to Z              i1_2_lut_3_lut_adj_168
+Route         4   e 1.340                                  n17198
+LUT4        ---     0.493              C to Z              i14940_2_lut_3_lut
+Route         3   e 1.258                                  spi_audio_read_cmd
+LUT4        ---     0.493              A to Z              n20469_bdd_4_lut_16138
+Route         1   e 0.941                                  n27798
+LUT4        ---     0.493              A to Z              pwr_bdd_2_lut_16139
+Route         1   e 0.020                                  n27799
+MUXL5       ---     0.233           BLUT to Z              i16116
+Route         1   e 0.941                                  n27800
+LUT4        ---     0.493              D to Z              n20469_bdd_2_lut_3_lut_4_lut
+Route         1   e 0.941                                  n27801
+LUT4        ---     0.493              C to Z              i1_3_lut_adj_273
+Route        13   e 1.803                                  compact_end
+LUT4        ---     0.493              A to Z              i9504_4_lut
+Route         2   e 1.141                                  frame_end
+LUT4        ---     0.493              C to Z              i1_2_lut_3_lut_adj_285
+Route         5   e 1.405                                  spi1_sck_c_enable_46
+LUT4        ---     0.493              B to Z              i2_3_lut_adj_244
+Route         4   e 1.340                                  spi1_sck_c_enable_161
+LUT4        ---     0.493              A to Z              i7036_2_lut
+Route         1   e 0.941                                  n17981
+                  --------
+                   21.091  (28.9% logic, 71.1% route), 13 logic levels.
+
+
+Passed:  The following path meets requirements by 978.802ns
+
+ Logical Details:  Cell type  Pin type       Cell name  (clock net +/-)
+
+   Source:         FD1P3AX    CK             spi_command_i0_i7  (from spi1_sck_c +)
+   Destination:    FD1P3IX    CD             rgb_values_complete_spi_1241  (to spi1_sck_c +)
+
+   Delay:                  21.038ns  (29.0% logic, 71.0% route), 13 logic levels.
+
+ Constraint Details:
+
+     21.038ns data_path spi_command_i0_i7 to rgb_values_complete_spi_1241 meets
+    1000.000ns delay constraint less
+      0.160ns L_S requirement (totaling 999.840ns) by 978.802ns
+
+ Path Details: spi_command_i0_i7 to rgb_values_complete_spi_1241
+
+   Name    Fanout   Delay (ns)          Pins               Resource(Cell.Net)
+L_CO        ---     0.444             CK to Q              spi_command_i0_i7 (from spi1_sck_c)
+Route         5   e 1.462                                  spi_command[7]
+LUT4        ---     0.493              D to Z              i1_2_lut_3_lut_4_lut_adj_200
+Route         5   e 1.405                                  n14_adj_3313
+LUT4        ---     0.493              A to Z              i1_2_lut_3_lut_adj_168
+Route         4   e 1.340                                  n17198
+LUT4        ---     0.493              C to Z              i14940_2_lut_3_lut
+Route         3   e 1.258                                  spi_audio_read_cmd
+LUT4        ---     0.493              A to Z              n20469_bdd_4_lut_16138
+Route         1   e 0.941                                  n27798
+LUT4        ---     0.493              A to Z              pwr_bdd_2_lut_16139
+Route         1   e 0.020                                  n27799
+MUXL5       ---     0.233           BLUT to Z              i16116
+Route         1   e 0.941                                  n27800
+LUT4        ---     0.493              D to Z              n20469_bdd_2_lut_3_lut_4_lut
+Route         1   e 0.941                                  n27801
+LUT4        ---     0.493              C to Z              i1_3_lut_adj_273
+Route        13   e 1.803                                  compact_end
+LUT4        ---     0.493              A to Z              i9504_4_lut
+Route         2   e 1.141                                  frame_end
+LUT4        ---     0.493              C to Z              i1_2_lut_3_lut_adj_285
+Route         5   e 1.405                                  spi1_sck_c_enable_46
+LUT4        ---     0.493              B to Z              i2_3_lut_adj_244
+Route         4   e 1.340                                  spi1_sck_c_enable_161
+LUT4        ---     0.493              A to Z              i7036_2_lut
+Route         1   e 0.941                                  n17981
+                  --------
+                   21.038  (29.0% logic, 71.0% route), 13 logic levels.
+
+Report: 21.251 ns is the maximum delay for this constraint.
 
 
 
 ================================================================================
 Constraint: create_clock -period 1000.000000 -name clk0 [get_nets pll_clk]
-            2190 items scored, 0 timing errors detected.
+            4096 items scored, 0 timing errors detected.
 --------------------------------------------------------------------------------
 
 
-Passed:  The following path meets requirements by 981.911ns
+Passed:  The following path meets requirements by 982.926ns
 
  Logical Details:  Cell type  Pin type       Cell name  (clock net +/-)
 
    Source:         FD1P3IX    CK             mic_gate_index__i0  (from pll_clk +)
-   Destination:    FD1P3IX    SP             mic_gate_index__i6  (to pll_clk +)
+   Destination:    FD1P3IX    CD             mic_gate_index__i6  (to pll_clk +)
 
-   Delay:                  17.804ns  (32.6% logic, 67.4% route), 11 logic levels.
+   Delay:                  16.914ns  (32.8% logic, 67.2% route), 11 logic levels.
 
  Constraint Details:
 
-     17.804ns data_path mic_gate_index__i0 to mic_gate_index__i6 meets
+     16.914ns data_path mic_gate_index__i0 to mic_gate_index__i6 meets
     1000.000ns delay constraint less
-      0.285ns LCE_S requirement (totaling 999.715ns) by 981.911ns
+      0.160ns L_S requirement (totaling 999.840ns) by 982.926ns
 
  Path Details: mic_gate_index__i0 to mic_gate_index__i6
 
@@ -296,43 +296,87 @@ Passed:  The following path meets requirements by 981.911ns
 L_CO        ---     0.444             CK to Q              mic_gate_index__i0 (from pll_clk)
 Route         2   e 1.198                                  mic_gate_index[0]
 A1_TO_FCO   ---     0.827           A[2] to COUT           add_1067_1
-Route         1   e 0.020                                  n24832
+Route         1   e 0.020                                  n24333
 FCI_TO_F    ---     0.598            CIN to S[2]           add_1067_3
 Route         2   e 1.486                                  mic_done_N_2657[1]
 LUT4        ---     0.493              B to Z              mic_cfg_count_6__I_0_i4_4_lut
-Route         1   e 0.941                                  n4_adj_3241
+Route         1   e 0.941                                  n4_adj_3290
 LUT4        ---     0.493              A to Z              mic_cfg_count_6__I_0_i6_3_lut
-Route         1   e 0.941                                  n6_adj_3240
+Route         1   e 0.941                                  n6_adj_3289
 LUT4        ---     0.493              A to Z              mic_cfg_count_6__I_0_i8_3_lut
-Route         1   e 0.941                                  n8_adj_3239
+Route         1   e 0.941                                  n8_adj_3288
 LUT4        ---     0.493              A to Z              mic_cfg_count_6__I_0_i10_3_lut
-Route         1   e 0.941                                  n10_adj_3238
-LUT4        ---     0.493              A to Z              mic_cfg_count_6__I_0_i12_3_lut
-Route         1   e 0.941                                  n12_adj_3237
-LUT4        ---     0.493              A to Z              mic_cfg_count_6__I_0_i14_3_lut
-Route         8   e 1.540                                  mic_done_N_2656
-LUT4        ---     0.493              B to Z              i2908_3_lut_4_lut
-Route         8   e 1.540                                  n13689
-LUT4        ---     0.493              C to Z              i3181_2_lut_3_lut
-Route         7   e 1.502                                  pll_clk_enable_202
+Route         2   e 1.141                                  n10_adj_3287
+LUT4        ---     0.493              A to Z              i14552_3_lut_4_lut
+Route         1   e 0.020                                  n25679
+MUXL5       ---     0.233           ALUT to Z              i14553
+Route        21   e 1.831                                  n18737
+LUT4        ---     0.493              B to Z              i1_2_lut_adj_163
+Route         4   e 1.340                                  mic_done_N_2650
+LUT4        ---     0.493              B to Z              i1_4_lut_adj_162
+Route         7   e 1.502                                  n13795
                   --------
-                   17.804  (32.6% logic, 67.4% route), 11 logic levels.
+                   16.914  (32.8% logic, 67.2% route), 11 logic levels.
 
 
-Passed:  The following path meets requirements by 981.911ns
+Passed:  The following path meets requirements by 982.926ns
 
  Logical Details:  Cell type  Pin type       Cell name  (clock net +/-)
 
    Source:         FD1P3IX    CK             mic_gate_index__i0  (from pll_clk +)
-   Destination:    FD1P3IX    SP             mic_gate_index__i5  (to pll_clk +)
+   Destination:    FD1P3IX    CD             mic_gate_index__i6  (to pll_clk +)
 
-   Delay:                  17.804ns  (32.6% logic, 67.4% route), 11 logic levels.
+   Delay:                  16.914ns  (32.8% logic, 67.2% route), 11 logic levels.
 
  Constraint Details:
 
-     17.804ns data_path mic_gate_index__i0 to mic_gate_index__i5 meets
+     16.914ns data_path mic_gate_index__i0 to mic_gate_index__i6 meets
     1000.000ns delay constraint less
-      0.285ns LCE_S requirement (totaling 999.715ns) by 981.911ns
+      0.160ns L_S requirement (totaling 999.840ns) by 982.926ns
+
+ Path Details: mic_gate_index__i0 to mic_gate_index__i6
+
+   Name    Fanout   Delay (ns)          Pins               Resource(Cell.Net)
+L_CO        ---     0.444             CK to Q              mic_gate_index__i0 (from pll_clk)
+Route         2   e 1.198                                  mic_gate_index[0]
+A1_TO_FCO   ---     0.827           A[2] to COUT           add_1067_1
+Route         1   e 0.020                                  n24333
+FCI_TO_F    ---     0.598            CIN to S[2]           add_1067_3
+Route         2   e 1.486                                  mic_done_N_2657[1]
+LUT4        ---     0.493              B to Z              mic_cfg_count_6__I_0_i4_4_lut
+Route         1   e 0.941                                  n4_adj_3290
+LUT4        ---     0.493              A to Z              mic_cfg_count_6__I_0_i6_3_lut
+Route         1   e 0.941                                  n6_adj_3289
+LUT4        ---     0.493              A to Z              mic_cfg_count_6__I_0_i8_3_lut
+Route         1   e 0.941                                  n8_adj_3288
+LUT4        ---     0.493              A to Z              mic_cfg_count_6__I_0_i10_3_lut
+Route         2   e 1.141                                  n10_adj_3287
+LUT4        ---     0.493              A to Z              i14551_3_lut_4_lut
+Route         1   e 0.020                                  n25678
+MUXL5       ---     0.233           BLUT to Z              i14553
+Route        21   e 1.831                                  n18737
+LUT4        ---     0.493              B to Z              i1_2_lut_adj_163
+Route         4   e 1.340                                  mic_done_N_2650
+LUT4        ---     0.493              B to Z              i1_4_lut_adj_162
+Route         7   e 1.502                                  n13795
+                  --------
+                   16.914  (32.8% logic, 67.2% route), 11 logic levels.
+
+
+Passed:  The following path meets requirements by 982.926ns
+
+ Logical Details:  Cell type  Pin type       Cell name  (clock net +/-)
+
+   Source:         FD1P3IX    CK             mic_gate_index__i0  (from pll_clk +)
+   Destination:    FD1P3IX    CD             mic_gate_index__i5  (to pll_clk +)
+
+   Delay:                  16.914ns  (32.8% logic, 67.2% route), 11 logic levels.
+
+ Constraint Details:
+
+     16.914ns data_path mic_gate_index__i0 to mic_gate_index__i5 meets
+    1000.000ns delay constraint less
+      0.160ns L_S requirement (totaling 999.840ns) by 982.926ns
 
  Path Details: mic_gate_index__i0 to mic_gate_index__i5
 
@@ -340,73 +384,29 @@ Passed:  The following path meets requirements by 981.911ns
 L_CO        ---     0.444             CK to Q              mic_gate_index__i0 (from pll_clk)
 Route         2   e 1.198                                  mic_gate_index[0]
 A1_TO_FCO   ---     0.827           A[2] to COUT           add_1067_1
-Route         1   e 0.020                                  n24832
+Route         1   e 0.020                                  n24333
 FCI_TO_F    ---     0.598            CIN to S[2]           add_1067_3
 Route         2   e 1.486                                  mic_done_N_2657[1]
 LUT4        ---     0.493              B to Z              mic_cfg_count_6__I_0_i4_4_lut
-Route         1   e 0.941                                  n4_adj_3241
+Route         1   e 0.941                                  n4_adj_3290
 LUT4        ---     0.493              A to Z              mic_cfg_count_6__I_0_i6_3_lut
-Route         1   e 0.941                                  n6_adj_3240
+Route         1   e 0.941                                  n6_adj_3289
 LUT4        ---     0.493              A to Z              mic_cfg_count_6__I_0_i8_3_lut
-Route         1   e 0.941                                  n8_adj_3239
+Route         1   e 0.941                                  n8_adj_3288
 LUT4        ---     0.493              A to Z              mic_cfg_count_6__I_0_i10_3_lut
-Route         1   e 0.941                                  n10_adj_3238
-LUT4        ---     0.493              A to Z              mic_cfg_count_6__I_0_i12_3_lut
-Route         1   e 0.941                                  n12_adj_3237
-LUT4        ---     0.493              A to Z              mic_cfg_count_6__I_0_i14_3_lut
-Route         8   e 1.540                                  mic_done_N_2656
-LUT4        ---     0.493              B to Z              i2908_3_lut_4_lut
-Route         8   e 1.540                                  n13689
-LUT4        ---     0.493              C to Z              i3181_2_lut_3_lut
-Route         7   e 1.502                                  pll_clk_enable_202
+Route         2   e 1.141                                  n10_adj_3287
+LUT4        ---     0.493              A to Z              i14552_3_lut_4_lut
+Route         1   e 0.020                                  n25679
+MUXL5       ---     0.233           ALUT to Z              i14553
+Route        21   e 1.831                                  n18737
+LUT4        ---     0.493              B to Z              i1_2_lut_adj_163
+Route         4   e 1.340                                  mic_done_N_2650
+LUT4        ---     0.493              B to Z              i1_4_lut_adj_162
+Route         7   e 1.502                                  n13795
                   --------
-                   17.804  (32.6% logic, 67.4% route), 11 logic levels.
+                   16.914  (32.8% logic, 67.2% route), 11 logic levels.
 
-
-Passed:  The following path meets requirements by 981.911ns
-
- Logical Details:  Cell type  Pin type       Cell name  (clock net +/-)
-
-   Source:         FD1P3IX    CK             mic_gate_index__i0  (from pll_clk +)
-   Destination:    FD1P3IX    SP             mic_gate_index__i4  (to pll_clk +)
-
-   Delay:                  17.804ns  (32.6% logic, 67.4% route), 11 logic levels.
-
- Constraint Details:
-
-     17.804ns data_path mic_gate_index__i0 to mic_gate_index__i4 meets
-    1000.000ns delay constraint less
-      0.285ns LCE_S requirement (totaling 999.715ns) by 981.911ns
-
- Path Details: mic_gate_index__i0 to mic_gate_index__i4
-
-   Name    Fanout   Delay (ns)          Pins               Resource(Cell.Net)
-L_CO        ---     0.444             CK to Q              mic_gate_index__i0 (from pll_clk)
-Route         2   e 1.198                                  mic_gate_index[0]
-A1_TO_FCO   ---     0.827           A[2] to COUT           add_1067_1
-Route         1   e 0.020                                  n24832
-FCI_TO_F    ---     0.598            CIN to S[2]           add_1067_3
-Route         2   e 1.486                                  mic_done_N_2657[1]
-LUT4        ---     0.493              B to Z              mic_cfg_count_6__I_0_i4_4_lut
-Route         1   e 0.941                                  n4_adj_3241
-LUT4        ---     0.493              A to Z              mic_cfg_count_6__I_0_i6_3_lut
-Route         1   e 0.941                                  n6_adj_3240
-LUT4        ---     0.493              A to Z              mic_cfg_count_6__I_0_i8_3_lut
-Route         1   e 0.941                                  n8_adj_3239
-LUT4        ---     0.493              A to Z              mic_cfg_count_6__I_0_i10_3_lut
-Route         1   e 0.941                                  n10_adj_3238
-LUT4        ---     0.493              A to Z              mic_cfg_count_6__I_0_i12_3_lut
-Route         1   e 0.941                                  n12_adj_3237
-LUT4        ---     0.493              A to Z              mic_cfg_count_6__I_0_i14_3_lut
-Route         8   e 1.540                                  mic_done_N_2656
-LUT4        ---     0.493              B to Z              i2908_3_lut_4_lut
-Route         8   e 1.540                                  n13689
-LUT4        ---     0.493              C to Z              i3181_2_lut_3_lut
-Route         7   e 1.502                                  pll_clk_enable_202
-                  --------
-                   17.804  (32.6% logic, 67.4% route), 11 logic levels.
-
-Report: 18.089 ns is the maximum delay for this constraint.
+Report: 17.074 ns is the maximum delay for this constraint.
 
 
 Timing Report Summary
@@ -416,13 +416,13 @@ Constraint                              |   Constraint|       Actual|Levels
 --------------------------------------------------------------------------------
                                         |             |             |
 create_clock -period 1000.000000 -name  |             |             |
-clk2 [get_nets spi_mic_sck_c]           |  1000.000 ns|     8.811 ns|     4  
+clk2 [get_nets spi_mic_sck_c]           |  1000.000 ns|     7.437 ns|     4  
                                         |             |             |
 create_clock -period 1000.000000 -name  |             |             |
-clk1 [get_nets spi1_sck_c]              |  1000.000 ns|    21.073 ns|    13  
+clk1 [get_nets spi1_sck_c]              |  1000.000 ns|    21.251 ns|    13  
                                         |             |             |
 create_clock -period 1000.000000 -name  |             |             |
-clk0 [get_nets pll_clk]                 |  1000.000 ns|    18.089 ns|    11  
+clk0 [get_nets pll_clk]                 |  1000.000 ns|    17.074 ns|    11  
                                         |             |             |
 --------------------------------------------------------------------------------
 
@@ -436,8 +436,8 @@ Timing summary:
 
 Timing errors: 0  Score: 0
 
-Constraints cover  55020 paths, 2693 nets, and 7128 connections (75.5% coverage)
+Constraints cover  60431 paths, 2675 nets, and 7132 connections (75.5% coverage)
 
 
-Peak memory: 100147200 bytes, TRCE: 7262208 bytes, DLYMAN: 663552 bytes
+Peak memory: 102010880 bytes, TRCE: 4055040 bytes, DLYMAN: 0 bytes
 CPU_TIME_REPORT: 0 secs 

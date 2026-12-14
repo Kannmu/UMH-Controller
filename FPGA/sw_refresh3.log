@@ -1,0 +1,114 @@
+			Lattice Semiconductor Corporation.
+			Lattice Programmer Diamond (64-bit) 3.13.0.56.2 Command Line (Database V3.11.1)
+
+
+
+System Information:
+-----------------------------------------------------
+ Microsoft(R) Windows(R) 10.0  64-bit
+ 13th Gen Intel(R) Core(TM) i5-13600K 3494MHz
+
+
+Connected to Lattice Cable Server.
+USB V2.0 detected.
+
+Check configuration setup: Start.
+Device#1 LCMXO2-2000HC: Failed to verify the ID 
+(Expected: 0x012BB043 Read: 0xFFFFFFFF). Ignored Error in Debug Mode.
+JTAG Chain Verification. No Errors.
+Check configuration setup: Successful.
+Device1 LCMXO2-2000HC: FLASH Refresh
+STATE_UNDEFINED->RESET
+STATE_UNDEFINED->RESET
+! Row_Width	  :1272
+! Row_Width	  :1272
+! Address_Length :420
+! Address_Length :420
+RESET->IDLE
+RESET->IDLE
+! Shift in IDCODE_PUB(0xE0) instruction
+! Shift in IDCODE_PUB(0xE0) instruction
+IDLE->PAUSE-IR
+IDLE->PAUSE-IR
+PAUSE-IR->SHIFT-IR
+PAUSE-IR->SHIFT-IR
+HIR  0
+TIR  0
+SIR 8   TDI(E0)
+Received  TDO(FF)
+HIR  0
+TIR  0
+SIR 8   TDI(E0)
+Received  TDO(FF)
+PAUSE-IR->PAUSE-IR
+PAUSE-IR->PAUSE-IR
+PAUSE-IR->PAUSE-DR
+PAUSE-IR->PAUSE-DR
+PAUSE-DR->SHIFT-DR
+PAUSE-DR->SHIFT-DR
+HDR  0
+TDR  0
+SDR 32   TDI(00000000)
+Expected  TDO(012BB043)
+Expected MASK(FFFFFFFF)
+Received  TDO(FFFFFFFF)
+Bits Error 0032: Expected: 0 Received: 1Bits Error 0031: Expected: 0 Received: 1Bits Error 0030: Expected: 0 Received: 1Bits Error 0029: Expected: 0 Received: 1Bits Error 0028: Expected: 0 Received: 1Bits Error 0027: Expected: 0 Received: 1Bits Error 0026: Expected: 0 Received: 1Bits Error 0024: Expected: 0 Received: 1Bits Error 0023: Expected: 0 Received: 1Bits Error 0021: Expected: 0 Received: 1and more...HDR  0
+TDR  0
+SDR 32   TDI(00000000)
+Expected  TDO(012BB043)
+Expected MASK(FFFFFFFF)
+Received  TDO(FFFFFFFF)
+Bits Error 0032: Expected: 0 Received: 1
+Bits Error 0031: Expected: 0 Received: 1
+Bits Error 0030: Expected: 0 Received: 1
+Bits Error 0029: Expected: 0 Received: 1
+Bits Error 0028: Expected: 0 Received: 1
+Bits Error 0027: Expected: 0 Received: 1
+Bits Error 0026: Expected: 0 Received: 1
+Bits Error 0024: Expected: 0 Received: 1
+Bits Error 0023: Expected: 0 Received: 1
+Bits Error 0021: Expected: 0 Received: 1
+and more...
+! Shift in LSC_REFRESH(0x79) instruction
+! Shift in LSC_REFRESH(0x79) instruction
+PAUSE-DR->PAUSE-IR
+PAUSE-DR->PAUSE-IR
+PAUSE-IR->SHIFT-IR
+PAUSE-IR->SHIFT-IR
+HIR  0
+TIR  0
+SIR 8   TDI(79)
+Received  TDO(FF)
+HIR  0
+TIR  0
+SIR 8   TDI(79)
+Received  TDO(FF)
+PAUSE-IR->PAUSE-IR
+PAUSE-IR->PAUSE-IR
+PAUSE-IR->IDLE
+PAUSE-IR->IDLE
+! Shift in BYPASS(0xFF) instruction
+! Shift in BYPASS(0xFF) instruction
+IDLE->PAUSE-IR
+IDLE->PAUSE-IR
+PAUSE-IR->SHIFT-IR
+PAUSE-IR->SHIFT-IR
+HIR  0
+TIR  0
+SIR 8   TDI(FF)
+Received  TDO(FF)
+HIR  0
+TIR  0
+SIR 8   TDI(FF)
+Received  TDO(FF)
+PAUSE-IR->PAUSE-IR
+PAUSE-IR->PAUSE-IR
+PAUSE-IR->IDLE
+PAUSE-IR->IDLE
+Execution time: 00 min : 01 sec
+IDLE->RESET
+IDLE->RESET
+Operation Done. Ignored errors.
+Elapsed time: 00 min : 01 sec
+Operation: successful.
+fnDisableUSBSupport

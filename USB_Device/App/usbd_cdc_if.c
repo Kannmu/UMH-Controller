@@ -109,7 +109,9 @@ extern umh_rx_ring_t umh_usb_rx_ring;
 extern uint8_t umh_stream_ingest_space(void);
 
 static volatile uint8_t rx_hold_off;
-static uint8_t *umh_cdc_rx_buffer;
+static volatile uint8_t rx_pending_length;
+
+_Static_assert(APP_RX_DATA_SIZE == CDC_DATA_FS_OUT_PACKET_SIZE, "CDC OUT packet size");
 
 #define UMH_USB_TX_SLOTS 2u
 #define UMH_USB_TX_SLOT_SIZE (UMH_PROTOCOL_HEADER_SIZE + UMH_PROTOCOL_MAX_PAYLOAD)
@@ -179,7 +181,9 @@ static int8_t CDC_Init_FS(void)
   /* Set Application Buffers */
   USBD_CDC_SetTxBuffer(&hUsbDeviceFS, UserTxBufferFS, 0);
   USBD_CDC_SetRxBuffer(&hUsbDeviceFS, UserRxBufferFS);
-  umh_rx_ring_init(&umh_usb_rx_ring);
+  rx_hold_off = 0u;
+  rx_pending_length = 0u;
+  umh_rx_ring_new_generation(&umh_usb_rx_ring);
   umh_usb_tx_init();
   return (USBD_OK);
   /* USER CODE END 3 */
@@ -192,6 +196,9 @@ static int8_t CDC_Init_FS(void)
 static int8_t CDC_DeInit_FS(void)
 {
   /* USER CODE BEGIN 4 */
+  rx_hold_off = 0u;
+  rx_pending_length = 0u;
+  umh_rx_ring_new_generation(&umh_usb_rx_ring);
   return (USBD_OK);
   /* USER CODE END 4 */
 }
@@ -284,43 +291,58 @@ static int8_t CDC_Control_FS(uint8_t cmd, uint8_t* pbuf, uint16_t length)
   * @param  Len: Number of data received (in bytes)
   * @retval Result of the operation: USBD_OK if all operations are OK else USBD_FAIL
   */
+static uint8_t cdc_receive_ready(void)
+{
+  return umh_stream_ingest_space() != 0u &&
+         umh_rx_ring_free(&umh_usb_rx_ring) >= APP_RX_DATA_SIZE;
+}
+
+static void cdc_receive_arm(void)
+{
+  uint8_t *next = umh_rx_ring_reserve(&umh_usb_rx_ring, APP_RX_DATA_SIZE);
+  USBD_CDC_SetRxBuffer(&hUsbDeviceFS, next != NULL ? next : UserRxBufferFS);
+  (void)USBD_CDC_ReceivePacket(&hUsbDeviceFS);
+}
+
 static int8_t CDC_Receive_FS(uint8_t* Buf, uint32_t *Len)
 {
-  /* USER CODE BEGIN 6 */
   BaseType_t higher_priority_task_woken = pdFALSE;
-  uint32_t accepted = 0u;
-  if (Buf != NULL && Len != NULL && *Len != 0u) {
-    accepted = umh_rx_ring_write(&umh_usb_rx_ring, Buf, *Len);
-    if (accepted != *Len) {
-      system_status_get()->usb_dropped += *Len - accepted;
+  if (*Len != 0u) {
+    if (Buf == UserRxBufferFS) {
+      if (umh_rx_ring_free(&umh_usb_rx_ring) >= *Len)
+        (void)umh_rx_ring_write(&umh_usb_rx_ring, Buf, *Len);
+      else
+        rx_pending_length = (uint8_t)*Len;
+    } else {
+      umh_rx_ring_publish(&umh_usb_rx_ring, *Len);
     }
     if (umh_protocol_task_handle != NULL) {
       vTaskNotifyGiveFromISR((TaskHandle_t)umh_protocol_task_handle,
                              &higher_priority_task_woken);
     }
   }
-  /* Re-arming the OUT endpoint is the flow-control decision.  Leaving it
-   * unarmed makes the peripheral NAK the host's next bulk packet, which is
-   * backpressure the sender can observe, rather than a drop here. */
-  if (umh_stream_ingest_space() != 0u) {
-    USBD_CDC_SetRxBuffer(&hUsbDeviceFS, &Buf[0]);
-    USBD_CDC_ReceivePacket(&hUsbDeviceFS);
-  } else {
-    umh_cdc_rx_buffer = Buf;
-    rx_hold_off = 1u;
-  }
+  if (rx_pending_length == 0u && cdc_receive_ready() != 0u) cdc_receive_arm();
+  else rx_hold_off = 1u;
   portYIELD_FROM_ISR(higher_priority_task_woken);
-  return (USBD_OK);
-  /* USER CODE END 6 */
+  return USBD_OK;
 }
 
 void umh_cdc_rx_resume(void)
 {
   if (rx_hold_off == 0u) return;
-  if (umh_stream_ingest_space() == 0u) return;
-  rx_hold_off = 0u;
-  USBD_CDC_SetRxBuffer(&hUsbDeviceFS, umh_cdc_rx_buffer);
-  (void)USBD_CDC_ReceivePacket(&hUsbDeviceFS);
+  taskENTER_CRITICAL();
+  if (rx_hold_off != 0u && hUsbDeviceFS.dev_state == USBD_STATE_CONFIGURED) {
+    if (rx_pending_length != 0u &&
+        umh_rx_ring_free(&umh_usb_rx_ring) >= rx_pending_length) {
+      (void)umh_rx_ring_write(&umh_usb_rx_ring, UserRxBufferFS, rx_pending_length);
+      rx_pending_length = 0u;
+    }
+    if (rx_pending_length == 0u && cdc_receive_ready() != 0u) {
+      rx_hold_off = 0u;
+      cdc_receive_arm();
+    }
+  }
+  taskEXIT_CRITICAL();
 }
 
 uint8_t umh_cdc_rx_paused(void) { return rx_hold_off; }

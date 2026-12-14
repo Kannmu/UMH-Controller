@@ -61,11 +61,6 @@ void HAL_I2C_ErrorCallback(I2C_HandleTypeDef *hi2c)
   }
 }
 
-/* Consecutive failed page transfers before the panel is left alone, and how long
- * it is left alone for.  One failure costs a full 100 ms I2C timeout, so three of
- * them are ~300 ms of the UI task -- and the UI task is also what dispatches key
- * events, which is why a dead or missing display used to look like dead buttons
- * (the gun menu never opened even though the long press had been detected). */
 #define OLED_FAILURES_BEFORE_BACKOFF 3u
 #define OLED_BACKOFF_MS 2000u
 
@@ -287,11 +282,6 @@ int oled_ssd1315_refresh(oled_ssd1315_t *oled)
   uint8_t page;
   uint8_t commands[3];
   if (oled == NULL || oled->initialized == 0u) return -1;
-  /* A panel that is not answering must not hold the UI task: that task is also
-   * what dispatches key events, so eight 100 ms I2C timeouts per refresh read as
-   * dead buttons and the gun menu would never open even though the long press had
-   * been detected.  After a few consecutive failures, leave the display alone for
-   * a while and let the rest of the UI keep running. */
   if (oled->retry_after_ms != 0u) {
     if ((int32_t)(oled->retry_after_ms - HAL_GetTick()) > 0) return -3;
     oled->retry_after_ms = 0u;

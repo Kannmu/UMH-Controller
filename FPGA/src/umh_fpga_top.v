@@ -20,16 +20,19 @@
         mic_gate_wait  <= mic_cfg_gap; \
     end
 
-module umh_channel_ram18 (
-    input  wire        wr_clk,
-    input  wire [7:0]  wr_addr,
-    input  wire [7:0]  wr_data,
-    input  wire        wr_en,
-    input  wire        rd_clk,
-    input  wire [7:0]  rd_addr,
-    output reg  [7:0]  rd_data
+module umh_dual_clock_ram #(
+    parameter ADDR_BITS = 8,
+    parameter DATA_BITS = 8
+) (
+    input  wire                  wr_clk,
+    input  wire [ADDR_BITS-1:0]  wr_addr,
+    input  wire [DATA_BITS-1:0]  wr_data,
+    input  wire                  wr_en,
+    input  wire                  rd_clk,
+    input  wire [ADDR_BITS-1:0]  rd_addr,
+    output reg  [DATA_BITS-1:0]  rd_data
 );
-    (* syn_ramstyle = "block_ram" *) reg [7:0] mem [0:255];
+    (* syn_ramstyle = "block_ram" *) reg [DATA_BITS-1:0] mem [0:(1<<ADDR_BITS)-1];
     always @(posedge wr_clk) if (wr_en) mem[wr_addr] <= wr_data;
     always @(posedge rd_clk) rd_data <= mem[rd_addr];
 endmodule
@@ -66,19 +69,6 @@ module umh_mic_iq_ram (
     end
 endmodule
 
-module umh_level_fifo (
-    input  wire        wr_clk,
-    input  wire        we,
-    input  wire [9:0]  wr_addr,
-    input  wire [7:0]  wr_data,
-    input  wire        rd_clk,
-    input  wire [9:0]  rd_addr,
-    output reg  [7:0]  rd_data
-);
-    (* syn_ramstyle = "block_ram" *) reg [7:0] mem [0:1023];
-    always @(posedge wr_clk) if (we) mem[wr_addr] <= wr_data;
-    always @(posedge rd_clk) rd_data <= mem[rd_addr];
-endmodule
 
 module umh_fpga_top (
     input  wire        fpga_clk_8m,
@@ -98,6 +88,8 @@ module umh_fpga_top (
     localparam [15:0] HEADER_BYTES  = 16'd36;
     localparam [15:0] CHANNEL_BYTES = 16'd168;
     localparam [15:0] PHASE_BYTES   = 16'd84;
+    localparam [8:0]  HEADER_LAST   = HEADER_BYTES[8:0] - 9'd1;
+    localparam [8:0]  RGB_BYTES     = 9'd12;
     localparam [15:0] COMPACT_BYTES   = 16'd16;
     localparam [7:0]  MOD_CMD_FIXED  = 8'h17;
     localparam [7:0]  MOD_CMD_FEED = 8'h1A;
@@ -132,7 +124,9 @@ module umh_fpga_top (
     reg  [2:0]  spi_bit_count;
     reg  [8:0]  spi_byte_count, spi_expected_last;
     reg         expected_valid;
-    reg  [15:0] spi_update_flags, spi_extension_length;
+    reg  [15:0] spi_update_flags;
+    reg  [7:0]  spi_extension_lo;
+    reg         spi_extension_hi_nonzero;
     reg  [15:0] spi_frame_sequence, accepted_sequence_spi;
     reg  [1:0]  accepted_update_flags_spi;
     reg  [6:0]  spi_channel_index;
@@ -322,7 +316,7 @@ module umh_fpga_top (
     wire        staging_rd_page = (ev_state == EV_LEVEL) || (ev_state == EV_RD) ||
                                   (ev_state == EV_WR);
     wire [7:0]  staging_q;
-    umh_channel_ram18 staging_ram (
+    umh_dual_clock_ram staging_ram (
         .wr_clk(spi1_sck), .wr_addr(staging_wr_addr), .wr_data(spi_rx_byte),
         .wr_en(spi_payload_byte), .rd_clk(fpga_clk),
         .rd_addr({staging_rd_page, ev_ch}), .rd_data(staging_q)
@@ -382,8 +376,8 @@ module umh_fpga_top (
                                          : build_idle;
     wire        feed_pop = wrap_s2 && mod_active && mod_pop_ready &&
                             (feed_wr != feed_rd);
-    umh_level_fifo level_fifo (
-        .wr_clk(spi1_sck), .we(feed_we), .wr_addr(feed_wr_spi), .wr_data(spi_rx_byte),
+    umh_dual_clock_ram #(.ADDR_BITS(10)) level_fifo (
+        .wr_clk(spi1_sck), .wr_en(feed_we), .wr_addr(feed_wr_spi), .wr_data(spi_rx_byte),
         .rd_clk(fpga_clk), .rd_addr(feed_rd), .rd_data(feed_q)
     );
     /* In common-level mode a non-zero stored level is only an enable marker for the common envelope. */
@@ -420,7 +414,7 @@ module umh_fpga_top (
         status_flags_wire[7:0], status_flags_wire[15:8],
         fpga_time[7:0], fpga_time[15:8], fpga_time[23:16], fpga_time[31:24],
         accepted_sequence[7:0], accepted_sequence[15:8],
-        {feed_fill[9:8], 6'd0, 8'd0}
+        {6'd0, feed_fill[9:8], 8'd0}
     };
 
     /* 128:1 status read mux terminates on a flop: full SCK period to settle. */
@@ -454,14 +448,22 @@ module umh_fpga_top (
         else if (status_bit_index != 9'd511) status_bit_index <= status_bit_index + 9'd1;
     end
 
-    wire [15:0] ext_len_next  = {spi_rx_byte, spi_extension_length[7:0]};
-    wire [15:0] expected_next = HEADER_BYTES +
-                                (spi_phase_only ? PHASE_BYTES :
-                                 (spi_update_flags[0] ? CHANNEL_BYTES : 16'd0)) +
-                                (spi_update_flags[1] ? 16'd12 : 16'd0) + ext_len_next;
-    wire        last_header_byte = (spi_byte_count == 16'd35);
-    wire        no_payload_bytes = !spi_phase_only && !spi_update_flags[0] &&
-                                   !spi_update_flags[1] && (ext_len_next == 16'd0);
+    reg [8:0] expected_base_last;
+    always @* begin
+        casez ({spi_phase_only, spi_update_flags[0], spi_update_flags[1]})
+            3'b1?0: expected_base_last = HEADER_LAST + PHASE_BYTES[8:0];
+            3'b1?1: expected_base_last = HEADER_LAST + PHASE_BYTES[8:0] + RGB_BYTES;
+            3'b010: expected_base_last = HEADER_LAST + CHANNEL_BYTES[8:0];
+            3'b011: expected_base_last = HEADER_LAST + CHANNEL_BYTES[8:0] + RGB_BYTES;
+            3'b001: expected_base_last = HEADER_LAST + RGB_BYTES;
+            default: expected_base_last = HEADER_LAST;
+        endcase
+    end
+    wire [8:0] expected_last_next = expected_base_last + {spi_rx_byte[0], spi_extension_lo};
+    wire       spi_extension_small = !spi_extension_hi_nonzero && (spi_extension_lo <= 8'd32);
+    wire       last_header_byte = (spi_byte_count == HEADER_LAST);
+    wire       no_payload_bytes = !spi_phase_only && !spi_update_flags[0] &&
+                                  !spi_update_flags[1] && ({spi_rx_byte, spi_extension_lo} == 16'd0);
     wire        header_end = last_header_byte && no_payload_bytes;
     wire        payload_end = expected_valid && (spi_byte_count == spi_expected_last);
     wire        compact_end = spi_compact_cmd && (spi_bit_count == 3'd7) &&
@@ -476,8 +478,8 @@ module umh_fpga_top (
         if (fpga_cs_n) begin
             spi_rx_shift <= 8'd0; spi_bit_count <= 3'd0; spi_byte_count <= 9'd0;
             spi_command <= 8'd0; spi_version <= 8'd0; spi_update_flags <= 16'd0;
-            spi_extension_length <= 16'd0; spi_frame_sequence <= 16'd0;
-            spi_expected_last <= 9'd35; expected_valid <= 1'b0;
+            spi_extension_lo <= 8'd0; spi_extension_hi_nonzero <= 1'b0; spi_frame_sequence <= 16'd0;
+            spi_expected_last <= HEADER_LAST; expected_valid <= 1'b0;
             spi_channel_index <= 7'd0;
             spi_channel_page <= 1'b0; spi_rgb_captured <= 2'd0;
         end else begin
@@ -498,10 +500,10 @@ module umh_fpga_top (
                         16'd7:  spi_frame_sequence[15:8]  <= spi_rx_byte;
                         16'd18: spi_update_flags[7:0]     <= spi_rx_byte;
                         16'd19: spi_update_flags[15:8]    <= spi_rx_byte;
-                        16'd34: spi_extension_length[7:0] <= spi_rx_byte;
+                        16'd34: spi_extension_lo <= spi_rx_byte;
                         16'd35: begin
-                            spi_extension_length[15:8] <= spi_rx_byte;
-                            spi_expected_last <= expected_next[8:0] - 9'd1;
+                            spi_extension_hi_nonzero <= |spi_rx_byte;
+                            spi_expected_last <= expected_last_next;
                             expected_valid    <= 1'b1;
                         end
                         default: begin
@@ -548,7 +550,7 @@ module umh_fpga_top (
                         accepted_sequence_spi <= spi_frame_sequence;
                         invalid_frame_spi <= 1'b0;
                     end else if ((spi_command == 8'h10 || spi_command == MOD_CMD_PHASE) &&
-                        spi_version == 8'h01 && spi_extension_length <= 16'd32) begin
+                        spi_version == 8'h01 && spi_extension_small) begin
                         frame_toggle_spi <= ~frame_toggle_spi;
                         accepted_sequence_spi <= spi_frame_sequence;
                         accepted_update_flags_spi <= spi_update_flags[1:0];
@@ -558,7 +560,7 @@ module umh_fpga_top (
                         stop_toggle_spi <= ~stop_toggle_spi;
                         invalid_frame_spi <= 1'b0;
                     end else if (spi_command == 8'h13 && spi_version == 8'h01 &&
-                                 spi_extension_length <= 16'd32) begin
+                                 spi_extension_small) begin
 
                         ws2812_toggle_spi <= ~ws2812_toggle_spi;
                         accepted_sequence_spi <= spi_frame_sequence;
@@ -566,12 +568,12 @@ module umh_fpga_top (
                         rgb_values_complete_spi <= (spi_update_flags[1] != 1'b0) && (spi_rgb_captured == 2'd3);
                         invalid_frame_spi <= 1'b0;
                     end else if (spi_command == 8'h14 && spi_version == 8'h01 &&
-                                 spi_extension_length == 16'd6) begin
+                                 !spi_extension_hi_nonzero && spi_extension_lo == 8'd6) begin
 
                         mic_cfg_toggle_spi <= ~mic_cfg_toggle_spi;
                         invalid_frame_spi <= 1'b0;
                     end else if (spi_command == 8'h15 && spi_version == 8'h01 &&
-                                 spi_extension_length == 16'd0) begin
+                                 !spi_extension_hi_nonzero && spi_extension_lo == 8'd0) begin
 
                         invalid_frame_spi <= 1'b0;
                     end else if ((spi_command == 8'h16 && spi_version == 8'h01) ||
@@ -692,7 +694,7 @@ module umh_fpga_top (
 
         if (cs_rise) feed_wr <= feed_wr_spi;
         if (feed_pop) begin
-            feed_rd <= feed_rd + 8'd1;
+            feed_rd <= feed_rd + 10'd1;
             pending_mod_level <= feed_q;
             frame_req <= 1'b1;
             frame_req_mod <= 1'b1;
@@ -1048,8 +1050,8 @@ module umh_fpga_top (
     initial begin
         spi_rx_shift = 8'd0; spi_bit_count = 3'd0; spi_byte_count = 9'd0;
         spi_command = 8'd0; spi_version = 8'd0; spi_update_flags = 16'd0;
-        spi_extension_length = 16'd0; spi_frame_sequence = 16'd0; accepted_update_flags_spi = 2'd0;
-        spi_expected_last = 9'd35; expected_valid = 1'b0;
+        spi_extension_lo = 8'd0; spi_extension_hi_nonzero = 1'b0; spi_frame_sequence = 16'd0; accepted_update_flags_spi = 2'd0;
+        spi_expected_last = HEADER_LAST; expected_valid = 1'b0;
         spi_channel_index = 7'd0;
         spi_channel_page = 1'b0; spi_rgb_captured = 2'd0;
         spi_compact_data = 2'b0; mod_level_spi = 2'b0;
@@ -1070,7 +1072,7 @@ module umh_fpga_top (
         mod_toggle_meta = 1'b0;
         mod_toggle_sync = 1'b0; mod_toggle_seen = 1'b0;
         mod_settle = 4'd0;
-        feed_wr = 8'd0; feed_rd = 8'd0;
+        feed_wr = 10'd0; feed_rd = 10'd0;
         cs_meta = 1'b1; cs_sync = 1'b1; cs_sync_d = 1'b1;
         phase_frac = 24'd0; phase_step_s1 = 1'b0; global_phase_s2 = 8'd0;
         phase_step_s2 = 1'b0; wrap_s2 = 1'b0; run_addr_s3 = 9'd0;

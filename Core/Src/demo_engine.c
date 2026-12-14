@@ -92,8 +92,6 @@ int demo_engine_build(uint8_t id, umh_spatial_renderer_t *renderer,
       frame_ring_init(frames);
       return -3;
     }
-    /* The renderer owns the ultrasound fields.  No digital gate is added: PA9 is
-     * the shot-trigger input, so the demo has no external trigger output. */
     if (frame_ring_commit_write(frames) != 0) {
       frame_ring_init(frames);
       return -3;
@@ -122,7 +120,7 @@ int demo_engine_build(uint8_t id, umh_spatial_renderer_t *renderer,
     wire.prebuffer_frames = DEMO_FRAME_COUNT;
     wire.loop_count = 0u;
     if (playback_plan_set(plan, &wire) != 0 ||
-        playback_plan_start(plan, start_time, DEMO_FRAME_COUNT, start_time) != 0 ||
+        playback_plan_start(plan, DEMO_FRAME_COUNT, start_time) != 0 ||
         frame_ring_snapshot(frames, DEMO_TRAJECTORY_PERIOD_US) != 0)
       return -4;
   }

@@ -1,43 +1,45 @@
 ----------------------------------------------------------------------
 Report for cell umh_fpga_top.TECH
-Register bits:  1355 of 2427 (55.830%)
+Register bits:  1357 of 2427 (55.913%)
 I/O cells:      96
                                   Cell usage:
                                cell     count   Res Usage(%)
-                              CCU2D       230          100.0
+                              CCU2D       226          100.0
                               DP8KC         2          100.0
                            DPR16X4C         8          100.0
                             EHXPLLJ         1          100.0
                             FD1P3AX       588          100.0
                             FD1P3AY         8          100.0
-                            FD1P3DX        72          100.0
+                            FD1P3BX         1          100.0
+                            FD1P3DX        68          100.0
                             FD1P3IX       273          100.0
                             FD1P3JX        17          100.0
                             FD1S3AX       291          100.0
                             FD1S3AY         3          100.0
+                            FD1S3DX         5          100.0
                             FD1S3IX       100          100.0
                             FD1S3JX         2          100.0
                                 GSR         1          100.0
                                  IB         8          100.0
                                 INV         2          100.0
-                            L6MUX21         6          100.0
-                               LUT4      1081          100.0
-                              MUX21        17          100.0
+                            L6MUX21        15          100.0
+                               LUT4      1068          100.0
+                              MUX21        12          100.0
                                  OB        87          100.0
                                 OBZ         1          100.0
                            OFS1P3IX         1          100.0
                             PDPW8KC         6          100.0
-                              PFUMX        63          100.0
+                              PFUMX        65          100.0
 SUB MODULES
                      spi_mic_stream         1
-                  umh_channel_ram18         1
-                     umh_level_fifo         1
+                 umh_dual_clock_ram         1
+   umh_dual_clock_ram(ADDR_BITS=10)         1
                      umh_mic_iq_ram         1
                    umh_toggle_ram84         1
                       ws2812_stream         1
-                              TOTAL      2874
+                              TOTAL      2865
 ----------------------------------------------------------------------
-Report for cell umh_level_fifo.v1
+Report for cell umh_dual_clock_ram(ADDR_BITS=10).v1
 Instance Path : level_fifo
                                   Cell usage:
                                cell     count   Res Usage(%)
@@ -56,35 +58,27 @@ Report for cell spi_mic_stream.v1
 Instance Path : mic_stream_i
                                   Cell usage:
                                cell     count   Res Usage(%)
-                              CCU2D         4            1.7
-                            FD1P3DX        72          100.0
-                            L6MUX21         1           16.7
-                               LUT4        54            5.0
-                              MUX21         6           35.3
-                              PFUMX        18           28.6
+                            FD1P3BX         1          100.0
+                            FD1P3DX        68          100.0
+                            FD1S3DX         5          100.0
+                            L6MUX21        10           66.7
+                               LUT4        53            5.0
+                              MUX21         1            8.3
+                              PFUMX        17           26.2
                               TOTAL       155
 ----------------------------------------------------------------------
 Report for cell ws2812_stream.v1
 Instance Path : ws2812_i
                                   Cell usage:
                                cell     count   Res Usage(%)
-                              CCU2D        12            5.2
+                              CCU2D        12            5.3
                             FD1P3AX        23            3.9
                             FD1P3IX        28           10.3
                             FD1S3IX         3            3.0
                             FD1S3JX         1           50.0
-                               LUT4        68            6.3
+                               LUT4        63            5.9
                            OFS1P3IX         1          100.0
-                              TOTAL       136
-----------------------------------------------------------------------
-Report for cell umh_channel_ram18.v1
-Instance Path : staging_ram
-                                  Cell usage:
-                               cell     count   Res Usage(%)
-                              DP8KC         1           50.0
-                               LUT4         8            0.7
-                              PFUMX         2            3.2
-                              TOTAL        11
+                              TOTAL       131
 ----------------------------------------------------------------------
 Report for cell umh_mic_iq_ram.v1
 Instance Path : mic_iq_ram
@@ -92,3 +86,12 @@ Instance Path : mic_iq_ram
                                cell     count   Res Usage(%)
                             PDPW8KC         1           16.7
                               TOTAL         1
+----------------------------------------------------------------------
+Report for cell umh_dual_clock_ram.v1
+Instance Path : staging_ram
+                                  Cell usage:
+                               cell     count   Res Usage(%)
+                              DP8KC         1           50.0
+                               LUT4         8            0.7
+                              PFUMX         2            3.1
+                              TOTAL        11

@@ -14,13 +14,25 @@ typedef enum {
   UMH_SYSTEM_RESERVED_7 = 1u << 7,
   UMH_SYSTEM_RESERVED_8 = 1u << 8,
   UMH_SYSTEM_RESERVED_9 = 1u << 9,
-  /* The PA9 shot trigger is a hardware input, not a mode: it is reported so a
-   * host or the debugger can see the debounced switch state even while another
-   * producer still owns the output.  Emission itself shows up in PLAYING. */
-  UMH_SYSTEM_TRIGGER = 1u << 10,
-  UMH_SYSTEM_RECORDING = 1u << 11,
+  UMH_SYSTEM_RESERVED_10 = 1u << 10,
+  UMH_SYSTEM_RESERVED_11 = 1u << 11,
   UMH_SYSTEM_USB_AUDIO = 1u << 12
 } umh_system_flag_t;
+
+typedef enum {
+  UMH_SYNC_VALID = 1u << 0,
+  UMH_SYNC_FRESH = 1u << 1,
+  UMH_SYNC_OVERCAPTURE = 1u << 2,
+  UMH_SYNC_INPUT_HIGH = 1u << 3
+} umh_sync_flag_t;
+
+typedef struct {
+  uint64_t device_time_us;
+  uint32_t edge_tick_us;
+  uint32_t flags;
+} umh_sync_status_t;
+
+_Static_assert(sizeof(umh_sync_status_t) == 16u, "sync status wire size");
 
 /* Stable, short identifiers used by the OLED and the USB error counters.
  * Keep these codes semantic: the UI can explain the cause without exposing
@@ -101,6 +113,8 @@ typedef struct {
 void system_status_init(void);
 void system_time_init(void);
 uint64_t system_time_us(void);
+void system_sync_set_monitor(uint8_t enabled);
+void system_sync_snapshot(umh_sync_status_t *snapshot);
 umh_system_status_t *system_status_get(void);
 void system_status_set(uint32_t flags);
 void system_status_clear(uint32_t flags);

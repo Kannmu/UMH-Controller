@@ -321,10 +321,6 @@ int umh_cordic_phase8_batch(const float *real, const float *imag,
     float re = real[i];
     float im = imag[i];
     int32_t out_q31;
-    if (re > 1.0f) re = 1.0f;
-    if (re < -1.0f) re = -1.0f;
-    if (im > 1.0f) im = 1.0f;
-    if (im < -1.0f) im = -1.0f;
     CORDIC->WDATA = (int32_t)(re * 2147483647.0f);
     CORDIC->WDATA = (int32_t)(im * 2147483647.0f);
     while ((CORDIC->CSR & CORDIC_CSR_RRDY) == 0u) {

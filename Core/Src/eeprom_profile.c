@@ -1,5 +1,5 @@
 #include "eeprom_profile.h"
-#include "flash_store.h"
+#include "crc.h"
 #include "i2c_bus.h"
 #include "cmsis_os.h"
 #include <string.h>
@@ -137,7 +137,7 @@ void eeprom_profile_defaults(eeprom_profile_record_t *record)
     record->rgb_gain[i][1] = 255u;
     record->rgb_gain[i][2] = 255u;
   }
-  record->crc32 = flash_store_crc32(record, record->payload_length);
+  record->crc32 = umh_crc32(record, record->payload_length);
   record->commit = EEPROM_COMMIT_VALUE;
 }
 
@@ -149,13 +149,13 @@ static uint16_t record_version(const eeprom_profile_record_t *record)
   if (record->version >= EEPROM_PROFILE_VERSION) {
     if (record->commit != EEPROM_COMMIT_VALUE ||
         record->payload_length != offsetof(eeprom_profile_record_t, crc32)) return 0u;
-    return flash_store_crc32(record, record->payload_length) == record->crc32 ?
+    return umh_crc32(record, record->payload_length) == record->crc32 ?
            record->version : 0u;
   }
   if (record->version == 1u && record->payload_length == EEPROM_PROFILE_V1_PAYLOAD_LENGTH) {
     memcpy(&legacy_crc, ((const uint8_t *)record) + EEPROM_PROFILE_V1_PAYLOAD_LENGTH,
            sizeof(legacy_crc));
-    return flash_store_crc32(record, EEPROM_PROFILE_V1_PAYLOAD_LENGTH) == legacy_crc ?
+    return umh_crc32(record, EEPROM_PROFILE_V1_PAYLOAD_LENGTH) == legacy_crc ?
            1u : 0u;
   }
   return 0u;
@@ -173,7 +173,7 @@ static void record_upgrade_v1(eeprom_profile_record_t *record)
          offsetof(eeprom_profile_record_t, crc32) - EEPROM_PROFILE_V1_PAYLOAD_LENGTH);
   record->version = EEPROM_PROFILE_VERSION;
   record->payload_length = (uint16_t)offsetof(eeprom_profile_record_t, crc32);
-  record->crc32 = flash_store_crc32(record, record->payload_length);
+  record->crc32 = umh_crc32(record, record->payload_length);
   record->commit = EEPROM_COMMIT_VALUE;
 }
 
@@ -248,7 +248,7 @@ int eeprom_profile_commit(eeprom_profile_t *profile, const eeprom_profile_record
   staged.version = EEPROM_PROFILE_VERSION;
   staged.payload_length = (uint16_t)offsetof(eeprom_profile_record_t, crc32);
   staged.generation = profile->record.generation + 1u;
-  staged.crc32 = flash_store_crc32(&staged, staged.payload_length);
+  staged.crc32 = umh_crc32(&staged, staged.payload_length);
   staged.commit = 0xFFFFFFFFu;
   base = profile->active_copy == 0u ? EEPROM_PROFILE_COPY_SIZE : 0u;
   if (i2c_bus_lock(osWaitForever) != 0) return -2;

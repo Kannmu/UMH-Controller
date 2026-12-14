@@ -12,53 +12,99 @@ static uint8_t boot_fault_severity;
 static uint16_t boot_critical_code;
 static uint32_t boot_critical_arg;
 
+static uint32_t sync_edge_tick;
+static uint8_t sync_edge_valid;
+
+void system_sync_set_monitor(uint8_t enabled)
+{
+  GPIO_InitTypeDef sync_input = {
+    .Pin = SYNC_IN_Pin,
+    .Mode = GPIO_MODE_AF_PP,
+    .Pull = GPIO_PULLDOWN,
+    .Alternate = GPIO_AF10_TIM2
+  };
+  TIM2->CCER = 0u;
+  TIM2->SR = ~(TIM_SR_CC3IF | TIM_SR_CC3OF);
+  sync_edge_tick = 0u;
+  sync_edge_valid = 0u;
+  if (enabled != 0u) {
+    HAL_GPIO_Init(SYNC_IN_GPIO_Port, &sync_input);
+    TIM2->CCER = TIM_CCER_CC3E;
+  }
+}
+
 void system_time_init(void)
 {
-  uint32_t timer_clock;
-  /* DWT cycle counter stays enabled for the per-frame service-time metrics;
-   * the wall clock however must be multi-task safe.  The previous
-   * DWT-delta accumulator was called from several tasks and could count the
-   * same cycles twice when preempted between reading CYCCNT and committing
-   * the delta, which made every time-based diagnostic (fps, missed
-   * deadlines) drift fast under load.  TIM2 gives an independent 1 MHz
-   * reference that needs one 32-bit read. */
+  uint32_t timer_clock = HAL_RCC_GetPCLK1Freq();
+
   CoreDebug->DEMCR |= CoreDebug_DEMCR_TRCENA_Msk;
   DWT->CYCCNT = 0u;
   DWT->CTRL |= DWT_CTRL_CYCCNTENA_Msk;
 
-  timer_clock = HAL_RCC_GetPCLK1Freq();
-  if ((RCC->CFGR & RCC_CFGR_PPRE1) != 0u) timer_clock *= 2u;
+  if ((RCC->CFGR & RCC_CFGR_PPRE1_2) != 0u) timer_clock *= 2u;
   if (timer_clock < 1000000u) timer_clock = 1000000u;
   __HAL_RCC_TIM2_CLK_ENABLE();
-  TIM2->CR1 = 0u;
+  TIM2->CR1 = TIM_CR1_URS;
   TIM2->PSC = (uint16_t)(timer_clock / 1000000u - 1u);
-  TIM2->ARR = 0xFFFFFFFFu;
+  TIM2->ARR = UINT32_MAX;
   TIM2->CNT = 0u;
+  TIM2->DIER = 0u;
+  TIM2->CCER = 0u;
+  TIM2->CCMR2 = TIM_CCMR2_CC3S_0 | TIM_CCMR2_IC3F_1 | TIM_CCMR2_IC3F_0;
   TIM2->EGR = TIM_EGR_UG;
   TIM2->SR = 0u;
-  TIM2->CR1 = TIM_CR1_CEN;
+  system_sync_set_monitor(1u);
+  TIM2->CR1 = TIM_CR1_CEN | TIM_CR1_URS;
   time_wrap_count = 0u;
   time_ready = 1u;
 }
 
-uint64_t system_time_us(void)
+static uint64_t system_time_after_wrap(void)
 {
-  uint32_t primask;
+  uint32_t primask = __get_PRIMASK();
   uint32_t count;
   uint32_t wraps;
-  if (time_ready == 0u) return (uint64_t)HAL_GetTick() * 1000u;
-  primask = __get_PRIMASK();
   __disable_irq();
-  count = TIM2->CNT;
   wraps = time_wrap_count;
+  count = TIM2->CNT;
   if ((TIM2->SR & TIM_SR_UIF) != 0u) {
     TIM2->SR = ~TIM_SR_UIF;
-    wraps += 1u;
-    time_wrap_count = wraps;
+    time_wrap_count = ++wraps;
     count = TIM2->CNT;
   }
   __set_PRIMASK(primask);
-  return ((uint64_t)wraps << 32) | (uint64_t)count;
+  return ((uint64_t)wraps << 32) | count;
+}
+
+uint64_t system_time_us(void)
+{
+  if (time_ready == 0u) return (uint64_t)HAL_GetTick() * 1000u;
+  uint32_t wraps = time_wrap_count;
+  uint32_t count = TIM2->CNT;
+  if ((TIM2->SR & TIM_SR_UIF) != 0u || wraps != time_wrap_count)
+    return system_time_after_wrap();
+  return ((uint64_t)wraps << 32) | count;
+}
+
+void system_sync_snapshot(umh_sync_status_t *snapshot)
+{
+  uint32_t capture_status = TIM2->SR;
+  uint32_t flags = 0u;
+  if ((capture_status & TIM_SR_CC3IF) != 0u) {
+    sync_edge_tick = TIM2->CCR3;
+    sync_edge_valid = 1u;
+    flags |= UMH_SYNC_FRESH;
+    capture_status |= TIM2->SR;
+  }
+  if ((capture_status & TIM_SR_CC3OF) != 0u) {
+    TIM2->SR = ~TIM_SR_CC3OF;
+    flags |= UMH_SYNC_OVERCAPTURE;
+  }
+  if (sync_edge_valid != 0u) flags |= UMH_SYNC_VALID;
+  if ((SYNC_IN_GPIO_Port->IDR & SYNC_IN_Pin) != 0u) flags |= UMH_SYNC_INPUT_HIGH;
+  snapshot->device_time_us = system_time_us();
+  snapshot->edge_tick_us = sync_edge_tick;
+  snapshot->flags = flags;
 }
 
 void system_status_init(void)

@@ -81,9 +81,11 @@ uint16_t frame_ring_free(const umh_frame_ring_t *ring)
  * so the producer is idle and the frame pool cannot be overwritten. */
 int frame_ring_snapshot(umh_frame_ring_t *ring, uint64_t duration)
 {
-  uint16_t last_index;
+  uint16_t i;
+  uint16_t index;
   uint64_t first_deadline;
   uint64_t last_deadline;
+  uint64_t latest_deadline;
   if (ring == NULL || ring->count == 0u) return -1;
   taskENTER_CRITICAL();
   if (ring->count > UMH_DEVICE_FRAME_RING_SLOTS) {
@@ -92,10 +94,16 @@ int frame_ring_snapshot(umh_frame_ring_t *ring, uint64_t duration)
   }
   ring->loop_count = ring->count;
   ring->loop_start_index = ring->read_index;
-  first_deadline = ring->slots[ring->read_index].deadline;
-  last_index = (uint16_t)((ring->read_index + ring->count - 1u) % UMH_DEVICE_FRAME_RING_SLOTS);
-  last_deadline = ring->slots[last_index].deadline;
-  ring->loop_origin_deadline = first_deadline;
+  index = ring->read_index;
+  first_deadline = ring->slots[index].deadline;
+  last_deadline = first_deadline;
+  latest_deadline = first_deadline;
+  for (i = 1u; i < ring->loop_count; ++i) {
+    index = frame_ring_next_index(index);
+    last_deadline = ring->slots[index].deadline;
+    if (last_deadline > latest_deadline) latest_deadline = last_deadline;
+  }
+  ring->loop_latest_deadline = latest_deadline;
   if (duration == 0u) {
     duration = last_deadline > first_deadline ? last_deadline - first_deadline : 1u;
   }
@@ -111,25 +119,27 @@ int frame_ring_restore_loop(umh_frame_ring_t *ring, uint32_t iteration)
   uint16_t i;
   uint16_t index;
   uint32_t step;
+  uint32_t sequence_step;
   uint64_t shift;
   if (ring == NULL || ring->loop_valid == 0u || ring->loop_count == 0u) return -1;
   if (iteration <= ring->loop_iteration_last) return -2;
   step = iteration - ring->loop_iteration_last;
-  if (ring->loop_duration != 0u && step > UINT64_MAX / ring->loop_duration) return -3;
+  if (step != 1u && ring->loop_duration != 0u && step > UINT64_MAX / ring->loop_duration)
+    return -3;
   shift = (uint64_t)step * ring->loop_duration;
+  sequence_step = step * (uint32_t)ring->loop_count;
   taskENTER_CRITICAL();
-  /* The index walks with the same wrapping increment the producers use instead
-   * of recomputing a runtime modulo for every frame in the loop. */
+  if (ring->loop_latest_deadline > UINT64_MAX - shift) {
+    taskEXIT_CRITICAL();
+    return -4;
+  }
   index = ring->loop_start_index;
   for (i = 0u; i < ring->loop_count; ++i) {
-    if (ring->slots[index].deadline > UINT64_MAX - shift) {
-      taskEXIT_CRITICAL();
-      return -4;
-    }
     ring->slots[index].deadline += shift;
-    ring->slots[index].sequence += (uint32_t)(step * (uint32_t)ring->loop_count);
+    ring->slots[index].sequence += sequence_step;
     index = frame_ring_next_index(index);
   }
+  ring->loop_latest_deadline += shift;
   ring->read_index = ring->loop_start_index;
   ring->write_index = index;
   ring->count = ring->loop_count;

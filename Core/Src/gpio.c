@@ -41,7 +41,7 @@
         * Free pins are configured automatically as Analog (this feature is enabled through
         * the Code Generation settings)
      PA8   ------> RCC_MCO
-     PA9   ------> shot trigger input (pressed = low)
+     PA9   ------> SYNC_IN (TIM2_CH3 at runtime)
 */
 void MX_GPIO_Init(void)
 {
@@ -72,15 +72,10 @@ void MX_GPIO_Init(void)
   GPIO_InitStruct.Pull = GPIO_PULLUP;
   HAL_GPIO_Init(GPIOA, &GPIO_InitStruct);
 
-  /*Configure GPIO pin : TRIGGER_Pin */
-  /* Shot trigger.  PA9 must stay an input: the switch (behind the 22 ohm R176
-   * to the SMA centre pin) shorts the pin to ground, and the internal pull-up
-   * defines the released level.  Writing ODR here would select a pull-down
-   * instead of a pull-up and read as permanently pressed. */
-  GPIO_InitStruct.Pin = TRIGGER_Pin;
+  GPIO_InitStruct.Pin = SYNC_IN_Pin;
   GPIO_InitStruct.Mode = GPIO_MODE_INPUT;
-  GPIO_InitStruct.Pull = GPIO_PULLUP;
-  HAL_GPIO_Init(TRIGGER_GPIO_Port, &GPIO_InitStruct);
+  GPIO_InitStruct.Pull = GPIO_PULLDOWN;
+  HAL_GPIO_Init(SYNC_IN_GPIO_Port, &GPIO_InitStruct);
 
   /*Configure GPIO pins : FPGA_CS_Pin */
   GPIO_InitStruct.Pin = FPGA_CS_Pin;

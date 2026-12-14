@@ -67,8 +67,8 @@ void Error_Handler(void);
 #define KEY3_GPIO_Port GPIOA
 #define FPGA_CS_Pin GPIO_PIN_4
 #define FPGA_CS_GPIO_Port GPIOA
-#define TRIGGER_Pin GPIO_PIN_9
-#define TRIGGER_GPIO_Port GPIOA
+#define SYNC_IN_Pin GPIO_PIN_9
+#define SYNC_IN_GPIO_Port GPIOA
 #define HEART_Pin GPIO_PIN_10
 #define HEART_GPIO_Port GPIOA
 #define SPI3_CS_Pin GPIO_PIN_6

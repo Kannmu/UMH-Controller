@@ -136,10 +136,10 @@ module tb_mic_cal;
         dut.mic_phase       = 4'd0;
         dut.mic_lo_n        = 7'd99;
         dut.mic_window_count= 7'd0;
-        dut.mic_xor_i[0] = 7'd0; dut.mic_xor_i[1] = 7'd0;
-        dut.mic_xor_i[2] = 7'd0; dut.mic_xor_i[3] = 7'd0;
-        dut.mic_xor_q[0] = 7'd0; dut.mic_xor_q[1] = 7'd0;
-        dut.mic_xor_q[2] = 7'd0; dut.mic_xor_q[3] = 7'd0;
+        dut.mic_acc_i[0] = 8'sd0; dut.mic_acc_i[1] = 8'sd0;
+        dut.mic_acc_i[2] = 8'sd0; dut.mic_acc_i[3] = 8'sd0;
+        dut.mic_acc_q[0] = 8'sd0; dut.mic_acc_q[1] = 8'sd0;
+        dut.mic_acc_q[2] = 8'sd0; dut.mic_acc_q[3] = 8'sd0;
         #2000;
 
         send_mic_config(8'd2, 16'd0, 16'd20, 8'd4);

@@ -1,115 +1,62 @@
 [ START MERGED ]
 spi1_sck_N_161 spi1_sck_c
-mic_gate_active_N_2304 mic_gate_active
-n28495 mic_ultrasonic_N_1914
-n17733 phase_step_s1
-n28432 pll_clk_enable_90
+sck_N_3068 spi_mic_sck_c
+enable_N_2977 ws2812_enable
+n17921 phase_step_s1
 fpga_cs_n_N_2472 fpga_cs_n_c
-mic_stream_i/out_index_2 mic_stream_i/bit_count_2
-sck_N_3140 spi_mic_sck_c
-ws2812_i/enable_N_2977 ws2812_enable
 [ END MERGED ]
 [ START CLIPPED ]
 GND_net
-add_2492_1/S1
-add_2492_1/S0
-add_2492_1/CI
-add_2492_9/CO
-add_1592_1/S0
-add_1592_1/CI
-add_2528_1/S1
-add_2528_1/S0
-add_2528_1/CI
-add_2528_9/CO
-ws2812_i/add_5_1/S0
-ws2812_i/add_5_1/CI
-ws2812_i/add_5_15/CO
-ws2812_i/bit_cell_count_3087_add_4_1/S0
-ws2812_i/bit_cell_count_3087_add_4_1/CI
-ws2812_i/bit_cell_count_3087_add_4_7/CO
-sub_1617_add_2_1/S0
-sub_1617_add_2_1/CI
-mic_stream_i/add_13_1/S0
-mic_stream_i/add_13_1/CI
-mic_stream_i/add_13_7/CO
-feed_wr_spi_3073_add_4_11/S1
-feed_wr_spi_3073_add_4_11/CO
-sub_1617_add_2_7/S1
-sub_1617_add_2_7/CO
-global_phase_s2_3074_add_4_2/S0
-global_phase_s2_3074_add_4_2/CI
-feed_wr_9__I_0_1385_add_2_1/S0
-feed_wr_9__I_0_1385_add_2_1/CI
-feed_wr_9__I_0_1385_add_2_11/S1
-feed_wr_9__I_0_1385_add_2_11/CO
-global_phase_s2_3074_add_4_8/CO
-feed_rd_3077_add_4_1/S1
-feed_rd_3077_add_4_1/S0
-feed_rd_3077_add_4_1/CI
-add_561_1/S1
-add_561_1/S0
-add_561_1/CI
-feed_rd_3077_add_4_11/CO
-sub_836_add_2_1/S1
-sub_836_add_2_1/S0
-sub_836_add_2_1/CI
+n28579
 sub_836_add_2_3/S1
 sub_836_add_2_3/S0
 sub_836_add_2_5/S1
 sub_836_add_2_5/S0
 sub_836_add_2_7/S1
 sub_836_add_2_7/CO
-add_561_7/CO
 sub_1025_add_2_1/S0
 sub_1025_add_2_1/CI
-add_2501_1/S1
-add_2501_1/S0
-add_2501_1/CI
-add_2501_9/CO
-add_2555_1/S1
-add_2555_1/S0
-add_2555_1/CI
-add_1592_25/CO
+add_2602_1/S1
+add_2602_1/S0
+add_2602_1/CI
+ws2812_i/add_5_1/S0
+ws2812_i/add_5_1/CI
+ws2812_i/add_5_15/CO
+ws2812_i/bit_cell_count_3133_add_4_1/S0
+ws2812_i/bit_cell_count_3133_add_4_1/CI
+ws2812_i/bit_cell_count_3133_add_4_7/CO
 sub_1025_add_2_17/S1
 sub_1025_add_2_17/CO
-spi_byte_count_3071_add_4_1/S0
-spi_byte_count_3071_add_4_1/CI
-add_2555_9/CO
-spi_byte_count_3071_add_4_9/CO
-spi_channel_index_3069_add_4_1/S0
-spi_channel_index_3069_add_4_1/CI
+add_2602_9/CO
+mic_warm_half_3125_add_4_1/S0
+mic_warm_half_3125_add_4_1/CI
+mic_warm_half_3125_add_4_9/S1
+mic_warm_half_3125_add_4_9/CO
+ev_ch_3124_add_4_1/S0
+ev_ch_3124_add_4_1/CI
 add_850_1/S0
 add_850_1/CI
-pcm_decim_count_3081_add_4_9/S1
-pcm_decim_count_3081_add_4_9/CO
-feed_wr_spi_3073_add_4_1/S0
-feed_wr_spi_3073_add_4_1/CI
-spi_channel_index_3069_add_4_7/CO
+ev_ch_3124_add_4_7/CO
+spi_byte_count_3117_add_4_1/S0
+spi_byte_count_3117_add_4_1/CI
+spi_byte_count_3117_add_4_9/CO
+spi_channel_index_3115_add_4_1/S0
+spi_channel_index_3115_add_4_1/CI
 add_850_7/CO
-add_2546_1/S1
-add_2546_1/S0
-add_2546_1/CI
-pcm_wr_ptr_3080_add_4_1/S0
-pcm_wr_ptr_3080_add_4_1/CI
-pcm_wr_ptr_3080_add_4_7/S1
-pcm_wr_ptr_3080_add_4_7/CO
-add_2546_9/CO
-mic_warm_half_3079_add_4_1/S0
-mic_warm_half_3079_add_4_1/CI
-time_divider_3075_add_4_1/S0
-time_divider_3075_add_4_1/CI
-mic_warm_half_3079_add_4_9/S1
-mic_warm_half_3079_add_4_9/CO
-time_divider_3075_add_4_7/S1
-time_divider_3075_add_4_7/CO
-ev_ch_3078_add_4_1/S0
-ev_ch_3078_add_4_1/CI
+time_divider_3121_add_4_1/S0
+time_divider_3121_add_4_1/CI
+spi_channel_index_3115_add_4_7/CO
+add_12775_1/S0
+add_12775_1/CI
+time_divider_3121_add_4_7/S1
+time_divider_3121_add_4_7/CO
+add_2548_1/S1
+add_2548_1/S0
+add_2548_1/CI
+add_12775_7/CO
+add_2548_9/CO
 add_1056_2/S0
 add_1056_2/CI
-ev_ch_3078_add_4_7/CO
-add_13433_1/S0
-add_13433_1/CI
-add_13433_7/CO
 add_1056_16/CO
 add_1058_1/S0
 add_1058_1/CI
@@ -117,59 +64,108 @@ add_1058_7/CO
 add_1067_1/S0
 add_1067_1/CI
 add_1067_7/CO
-fpga_time_3076_add_4_1/S0
-fpga_time_3076_add_4_1/CI
-add_1593_2/S0
-add_1593_2/CI
-add_1593_cout/S1
-add_1593_cout/CO
+add_2593_1/S1
+add_2593_1/S0
+add_2593_1/CI
+global_phase_s2_3120_add_4_2/S0
+global_phase_s2_3120_add_4_2/CI
+global_phase_s2_3120_add_4_8/CO
+add_2566_1/S1
+add_2566_1/S0
+add_2566_1/CI
+add_2593_9/CO
+fpga_time_3122_add_4_1/S0
+fpga_time_3122_add_4_1/CI
+fpga_time_3122_add_4_33/S1
+fpga_time_3122_add_4_33/CO
+mic_cfg_hold_spi_39__I_0_add_2_1/S0
+mic_cfg_hold_spi_39__I_0_add_2_1/CI
+add_1591_1/S0
+add_1591_1/CI
+add_1591_25/CO
+add_1592_2/S0
+add_1592_2/CI
+add_1592_cout/S1
+add_1592_cout/CO
 pcm_acc_9__I_0_1/S0
 pcm_acc_9__I_0_1/CI
+mic_cfg_hold_spi_39__I_0_add_2_17/CO
 pcm_acc_9__I_0_11/S1
 pcm_acc_9__I_0_11/CO
-add_2519_1/S1
-add_2519_1/S0
-add_2519_1/CI
-add_2519_9/CO
+add_2584_1/S1
+add_2584_1/S0
+add_2584_1/CI
+add_2584_9/CO
 mic_lo_n_6__I_0_1/S0
 mic_lo_n_6__I_0_1/CI
 mic_lo_n_6__I_0_7/CO
-add_2479_2/S0
-add_2479_2/CI
-add_2479_8/S1
-add_2479_8/CO
+add_2526_2/S0
+add_2526_2/CI
+add_2526_8/S1
+add_2526_8/CO
+mic_block_count_3130_add_4_1/S0
+mic_block_count_3130_add_4_1/CI
+add_2575_1/S1
+add_2575_1/S0
+add_2575_1/CI
+add_2575_9/CO
+add_2539_1/S1
+add_2539_1/S0
+add_2539_1/CI
+add_561_1/S1
+add_561_1/S0
+add_561_1/CI
+add_2539_9/CO
+add_561_7/CO
+pcm_wr_ptr_3126_add_4_1/S0
+pcm_wr_ptr_3126_add_4_1/CI
+mic_block_count_3130_add_4_17/S1
+mic_block_count_3130_add_4_17/CO
 status_bit_index_8__I_0_1373_1/S0
 status_bit_index_8__I_0_1373_1/CI
+sub_1616_add_2_1/S0
+sub_1616_add_2_1/CI
+pcm_wr_ptr_3126_add_4_7/S1
+pcm_wr_ptr_3126_add_4_7/CO
 status_bit_index_8__I_0_1373_9/CO
-mic_block_count_3084_add_4_1/S0
-mic_block_count_3084_add_4_1/CI
-fpga_time_3076_add_4_33/S1
-fpga_time_3076_add_4_33/CO
-mic_cfg_hold_spi_39__I_0_add_2_1/S0
-mic_cfg_hold_spi_39__I_0_add_2_1/CI
-mic_block_count_3084_add_4_17/S1
-mic_block_count_3084_add_4_17/CO
-mic_cfg_hold_spi_39__I_0_add_2_17/CO
 pcm_wr_sync2_spi_5__I_0_add_2_1/S0
 pcm_wr_sync2_spi_5__I_0_add_2_1/CI
+add_2557_1/S1
+add_2557_1/S0
+add_2557_1/CI
+sub_1616_add_2_7/S1
+sub_1616_add_2_7/CO
+feed_wr_9__I_0_1385_add_2_1/S0
+feed_wr_9__I_0_1385_add_2_1/CI
+add_2557_9/CO
 pcm_wr_sync2_spi_5__I_0_add_2_7/S1
 pcm_wr_sync2_spi_5__I_0_add_2_7/CO
-add_2510_1/S1
-add_2510_1/S0
-add_2510_1/CI
-add_2537_1/S1
-add_2537_1/S0
-add_2537_1/CI
-add_2510_9/CO
-pcm_decim_count_3081_add_4_1/S0
-pcm_decim_count_3081_add_4_1/CI
-add_2537_9/CO
+feed_wr_spi_3119_add_4_1/S0
+feed_wr_spi_3119_add_4_1/CI
+feed_wr_9__I_0_1385_add_2_11/S1
+feed_wr_9__I_0_1385_add_2_11/CO
+feed_rd_3123_add_4_1/S1
+feed_rd_3123_add_4_1/S0
+feed_rd_3123_add_4_1/CI
+add_2566_9/CO
+pcm_decim_count_3127_add_4_1/S0
+pcm_decim_count_3127_add_4_1/CI
+feed_wr_spi_3119_add_4_11/S1
+feed_wr_spi_3119_add_4_11/CO
+feed_rd_3123_add_4_11/CO
+pcm_decim_count_3127_add_4_9/S1
+pcm_decim_count_3127_add_4_9/CO
+sub_836_add_2_1/S1
+sub_836_add_2_1/S0
+sub_836_add_2_1/CI
 [ END CLIPPED ]
 [ START DESIGN PREFS ]
 SCHEMATIC START ;
-# map:  version Diamond (64-bit) 3.13.0.56.2 -- WARNING: Map write only section -- Tue Oct 27 21:38:40 2026
+# map:  version Diamond (64-bit) 3.13.0.56.2 -- WARNING: Map write only section -- Thu Oct 29 14:18:31 2026
 
 SYSCONFIG SDM_PORT=DISABLE SLAVE_SPI_PORT=DISABLE I2C_PORT=DISABLE MASTER_SPI_PORT=DISABLE COMPRESS_CONFIG=ON CONFIGURATION=CFG MY_ASSP=OFF ONE_TIME_PROGRAM=OFF CONFIG_SECURE=OFF MCCLK_FREQ=2.08 JTAG_PORT=ENABLE ENABLE_TRANSFR=DISABLE SHAREDEBRINIT=DISABLE MUX_CONFIGURATION_PORTS=DISABLE BACKGROUND_RECONFIG=OFF INBUF=ON ;
+LOCATE COMP "us_tx[68]" SITE "N6" ;
+LOCATE COMP "us_tx[69]" SITE "M7" ;
 LOCATE COMP "us_tx[70]" SITE "P2" ;
 LOCATE COMP "us_tx[71]" SITE "N3" ;
 LOCATE COMP "us_tx[72]" SITE "N8" ;
@@ -177,7 +173,7 @@ LOCATE COMP "us_tx[73]" SITE "N2" ;
 LOCATE COMP "us_tx[74]" SITE "M3" ;
 LOCATE COMP "us_tx[75]" SITE "M2" ;
 LOCATE COMP "us_tx[76]" SITE "P4" ;
-LOCATE COMP "us_tx[69]" SITE "M7" ;
+LOCATE COMP "us_tx[67]" SITE "K3" ;
 LOCATE COMP "us_tx[77]" SITE "N5" ;
 LOCATE COMP "us_tx[78]" SITE "P7" ;
 LOCATE COMP "us_tx[79]" SITE "P9" ;
@@ -186,8 +182,6 @@ LOCATE COMP "us_tx[81]" SITE "P6" ;
 LOCATE COMP "us_tx[82]" SITE "N7" ;
 LOCATE COMP "us_tx[83]" SITE "P8" ;
 LOCATE COMP "spi1_miso" SITE "J1" ;
-LOCATE COMP "us_tx[68]" SITE "N6" ;
-LOCATE COMP "us_tx[67]" SITE "K3" ;
 LOCATE COMP "us_tx[66]" SITE "M5" ;
 LOCATE COMP "us_tx[65]" SITE "M4" ;
 LOCATE COMP "us_tx[64]" SITE "N4" ;

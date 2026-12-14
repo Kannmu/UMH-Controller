@@ -8,67 +8,58 @@
 #define read_u32_le(p)   umh_read_u32_le(p)
 #define write_u32_le(p, v) umh_write_u32_le(p, v)
 
-void umh_rx_ring_init(umh_rx_ring_t *ring)
-{
-  if (ring == NULL) return;
-  ring->write_index = 0;
-  ring->read_index = 0;
-  ring->dropped_bytes = 0;
-}
-
-uint32_t umh_rx_ring_available(const umh_rx_ring_t *ring)
-{
-  uint32_t w = ring->write_index;
-  uint32_t r = ring->read_index;
-  return w - r;
-}
-
-/* The ring size is a power of two, so indexing wraps with a mask.  The byte
- * loops run once per received and once per dispatched USB byte: a runtime
- * modulo there compiles to __aeabi_uidivmod (a library call) per byte, which
- * at 8 KiB of bulk transfer per frame is worth more than the copy itself. */
 #define UMH_RX_RING_MASK (UMH_PROTOCOL_RX_RING_SIZE - 1u)
 
 _Static_assert((UMH_PROTOCOL_RX_RING_SIZE & UMH_RX_RING_MASK) == 0u,
                "RX ring size must be a power of two");
 
-uint32_t umh_rx_ring_write(umh_rx_ring_t *ring, const uint8_t *data, uint32_t length)
+void umh_rx_ring_init(umh_rx_ring_t *ring)
 {
-  uint32_t available;
-  uint32_t accepted;
-  uint32_t index;
-  uint32_t first;
-  if (ring == NULL || data == NULL || length == 0u) return 0u;
-  available = UMH_PROTOCOL_RX_RING_SIZE - umh_rx_ring_available(ring);
-  accepted = (length < available) ? length : available;
-  /* Both ranges are contiguous, so the ring payload is filled by at most two
-   * memcpy calls instead of a byte-at-a-time loop. */
-  index = ring->write_index & UMH_RX_RING_MASK;
-  first = UMH_PROTOCOL_RX_RING_SIZE - index;
-  if (first > accepted) first = accepted;
-  memcpy(&ring->bytes[index], data, first);
-  if (accepted > first) memcpy(&ring->bytes[0], data + first, accepted - first);
-  ring->write_index += accepted;
-  ring->dropped_bytes += length - accepted;
-  return accepted;
+  ring->write_index = 0u;
+  ring->read_index = 0u;
+  ring->dropped_bytes = 0u;
+  ring->generation = 0u;
+  ring->generation_start = 0u;
 }
 
-uint32_t umh_rx_ring_read(umh_rx_ring_t *ring, uint8_t *data, uint32_t length)
+void umh_rx_ring_new_generation(umh_rx_ring_t *ring)
 {
-  uint32_t available;
-  uint32_t count;
-  uint32_t index;
-  uint32_t first;
-  if (ring == NULL || data == NULL || length == 0u) return 0u;
-  available = umh_rx_ring_available(ring);
-  count = (length < available) ? length : available;
-  index = ring->read_index & UMH_RX_RING_MASK;
-  first = UMH_PROTOCOL_RX_RING_SIZE - index;
-  if (first > count) first = count;
-  memcpy(data, &ring->bytes[index], first);
-  if (count > first) memcpy(data + first, &ring->bytes[0], count - first);
-  ring->read_index += count;
-  return count;
+  /* Reconfiguration marks a boundary without reclaiming borrowed bytes. */
+  ring->generation_start = ring->write_index;
+  __atomic_store_n(&ring->generation, ring->generation + 1u, __ATOMIC_RELEASE);
+}
+
+uint32_t umh_rx_ring_free(const umh_rx_ring_t *ring)
+{
+  uint32_t read = __atomic_load_n(&ring->read_index, __ATOMIC_ACQUIRE);
+  return UMH_PROTOCOL_RX_RING_SIZE - (ring->write_index - read);
+}
+
+uint8_t *umh_rx_ring_reserve(umh_rx_ring_t *ring, uint32_t length)
+{
+  uint32_t index = ring->write_index & UMH_RX_RING_MASK;
+  if (length > UMH_PROTOCOL_RX_RING_SIZE - index || length > umh_rx_ring_free(ring))
+    return NULL;
+  return &ring->bytes[index];
+}
+
+void umh_rx_ring_publish(umh_rx_ring_t *ring, uint32_t length)
+{
+  __atomic_store_n(&ring->write_index, ring->write_index + length, __ATOMIC_RELEASE);
+}
+
+uint32_t umh_rx_ring_write(umh_rx_ring_t *ring, const uint8_t *data, uint32_t length)
+{
+  uint32_t available = umh_rx_ring_free(ring);
+  uint32_t accepted = length < available ? length : available;
+  uint32_t index = ring->write_index & UMH_RX_RING_MASK;
+  uint32_t first = UMH_PROTOCOL_RX_RING_SIZE - index;
+  if (first > accepted) first = accepted;
+  memcpy(&ring->bytes[index], data, first);
+  if (accepted > first) memcpy(ring->bytes, data + first, accepted - first);
+  umh_rx_ring_publish(ring, accepted);
+  ring->dropped_bytes += length - accepted;
+  return accepted;
 }
 
 static void parser_reset(umh_protocol_parser_t *parser)
@@ -76,6 +67,40 @@ static void parser_reset(umh_protocol_parser_t *parser)
   parser->header_pos = 0u;
   parser->payload_pos = 0u;
   parser->expected_payload = 0u;
+}
+
+static uint8_t parser_feed_generation(umh_protocol_parser_t *parser,
+                                      const uint8_t *data, uint32_t length,
+                                      const volatile uint32_t *generation);
+
+uint32_t umh_rx_ring_parse(umh_rx_ring_t *ring, umh_protocol_parser_t *parser,
+                           uint32_t budget)
+{
+  uint32_t generation;
+  uint32_t start;
+  uint32_t write;
+  do {
+    generation = __atomic_load_n(&ring->generation, __ATOMIC_ACQUIRE);
+    start = generation == parser->rx_generation ? ring->read_index : ring->generation_start;
+    write = __atomic_load_n(&ring->write_index, __ATOMIC_ACQUIRE);
+  } while (generation != ring->generation);
+
+  if (generation != parser->rx_generation) {
+    parser_reset(parser);
+    parser->rx_generation = generation;
+  }
+  uint32_t count = write - start;
+  if (count > budget) count = budget;
+  if (count != 0u) {
+    uint32_t index = start & UMH_RX_RING_MASK;
+    uint32_t first = UMH_PROTOCOL_RX_RING_SIZE - index;
+    if (first > count) first = count;
+    if (parser_feed_generation(parser, &ring->bytes[index], first, &ring->generation) == 1u &&
+        count > first)
+      (void)parser_feed_generation(parser, ring->bytes, count - first, &ring->generation);
+  }
+  __atomic_store_n(&ring->read_index, start + count, __ATOMIC_RELEASE);
+  return count;
 }
 
 static void parser_try_header(umh_protocol_parser_t *parser)
@@ -122,12 +147,15 @@ void umh_protocol_parser_init(umh_protocol_parser_t *parser,
   parser->callback_context = context;
 }
 
-void umh_protocol_parser_feed(umh_protocol_parser_t *parser,
-                              const uint8_t *data, uint32_t length)
+static uint8_t parser_feed_generation(umh_protocol_parser_t *parser,
+                                      const uint8_t *data, uint32_t length,
+                                      const volatile uint32_t *generation)
 {
   uint32_t i = 0u;
-  if (parser == NULL || data == NULL) return;
+  if (parser == NULL || data == NULL) return 0u;
   while (i < length) {
+    if (generation != NULL &&
+        __atomic_load_n(generation, __ATOMIC_ACQUIRE) != parser->rx_generation) return 0u;
     /* Bulk payload fast path.  header_pos == HEADER_SIZE with a non-zero
      * expected_payload means a header has been accepted and its payload is
      * still being collected, so the rest of this chunk can be moved with
@@ -145,8 +173,12 @@ void umh_protocol_parser_feed(umh_protocol_parser_t *parser,
       i += copy;
       if (parser->payload_pos == parser->expected_payload) {
         parser->frame.payload_size = parser->expected_payload;
-        if (parser->callback != NULL)
+        if (parser->callback != NULL) {
+          if (generation != NULL &&
+              __atomic_load_n(generation, __ATOMIC_ACQUIRE) != parser->rx_generation)
+            return 0u;
           parser->callback(&parser->frame, parser->callback_context);
+        }
         parser_reset(parser);
       }
       continue;
@@ -165,8 +197,12 @@ void umh_protocol_parser_feed(umh_protocol_parser_t *parser,
       if (parser->header_pos != UMH_PROTOCOL_HEADER_SIZE) continue;
       if (parser->expected_payload == 0u) {
         parser->frame.payload_size = 0u;
-        if (parser->callback != NULL)
+        if (parser->callback != NULL) {
+          if (generation != NULL &&
+              __atomic_load_n(generation, __ATOMIC_ACQUIRE) != parser->rx_generation)
+            return 0u;
           parser->callback(&parser->frame, parser->callback_context);
+        }
         parser_reset(parser);
       }
       continue;
@@ -178,11 +214,22 @@ void umh_protocol_parser_feed(umh_protocol_parser_t *parser,
      * it as a completed header to guarantee the loop terminates. */
     {
       parser->frame.payload_size = 0u;
-      if (parser->callback != NULL)
+      if (parser->callback != NULL) {
+        if (generation != NULL &&
+            __atomic_load_n(generation, __ATOMIC_ACQUIRE) != parser->rx_generation)
+          return 0u;
         parser->callback(&parser->frame, parser->callback_context);
+      }
       parser_reset(parser);
     }
   }
+  return 1u;
+}
+
+void umh_protocol_parser_feed(umh_protocol_parser_t *parser,
+                              const uint8_t *data, uint32_t length)
+{
+  (void)parser_feed_generation(parser, data, length, NULL);
 }
 
 uint16_t umh_protocol_encode(uint8_t message_type, uint8_t flags,

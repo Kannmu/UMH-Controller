@@ -7,7 +7,7 @@
 typedef enum {
   UMH_PLAN_START_IMMEDIATE = 0u,
   UMH_PLAN_START_DEVICE_TIME = 1u,
-  UMH_PLAN_START_TRIGGER = 2u,
+  UMH_PLAN_START_RESERVED = 2u,
   UMH_PLAN_START_FRAME_BOUNDARY = 3u
 } umh_plan_start_t;
 
@@ -49,35 +49,25 @@ typedef struct {
   umh_playback_plan_wire_t wire;
   uint8_t configured;
   uint8_t running;
-  uint8_t prebuffered;
-  uint8_t trigger_seen;
-  uint64_t source_time;
-  uint64_t output_time;
-  uint64_t origin_source_time;
-  uint64_t origin_output_time;
   uint8_t origin_valid;
   uint8_t underrun_reported;
   uint8_t underrun_active;
-  uint8_t loop_prepared;
   uint32_t current_frame;
   uint32_t loop_iteration;
+  uint64_t origin_source_time;
+  uint64_t origin_output_time;
 } umh_playback_plan_t;
 
 int playback_plan_set(umh_playback_plan_t *plan, const umh_playback_plan_wire_t *wire);
 void playback_plan_clear(umh_playback_plan_t *plan);
-int playback_plan_start(umh_playback_plan_t *plan, uint64_t device_time,
-                        uint16_t buffered_frames, uint64_t source_origin_time);
+int playback_plan_start(umh_playback_plan_t *plan, uint16_t buffered_frames,
+                        uint64_t source_origin_time);
 void playback_plan_stop(umh_playback_plan_t *plan);
-void playback_plan_tick(umh_playback_plan_t *plan, uint64_t device_time,
-                        uint32_t elapsed_us, uint16_t buffered_frames);
-uint8_t playback_plan_frame_due(umh_playback_plan_t *plan, uint64_t frame_source_time,
-                                uint64_t device_time);
-uint8_t playback_plan_frame_output_time(const umh_playback_plan_t *plan,
-                                    uint64_t frame_source_time,
-                                    uint64_t *output_time);
+void playback_plan_tick(umh_playback_plan_t *plan, uint16_t buffered_frames);
+uint8_t playback_plan_frame_output_time(umh_playback_plan_t *plan,
+                                        uint64_t frame_source_time, uint64_t device_time,
+                                        uint64_t *output_time);
 void playback_plan_frame_submitted(umh_playback_plan_t *plan);
-int playback_plan_prepare_loop(umh_playback_plan_t *plan,
-                               umh_frame_ring_t *frames,
-                               uint64_t device_time);
+int playback_plan_prepare_loop(umh_playback_plan_t *plan, umh_frame_ring_t *frames);
 
 #endif

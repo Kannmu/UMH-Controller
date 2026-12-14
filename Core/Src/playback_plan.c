@@ -2,9 +2,7 @@
 #include <string.h>
 
 static uint32_t rate_numerator_key;
-static uint32_t rate_denominator_key;
 static uint64_t rate_numerator_recip;
-static uint64_t rate_denominator_recip;
 
 static uint64_t rate_mulhi(uint64_t a, uint64_t b)
 {
@@ -42,15 +40,11 @@ static uint64_t rate_divide(uint64_t numerator, uint32_t divisor, uint64_t recip
   return quotient;
 }
 
-static void rate_reciprocals_refresh(uint32_t numerator, uint32_t denominator)
+static void rate_reciprocals_refresh(uint32_t numerator)
 {
   if (numerator != rate_numerator_key) {
     rate_numerator_recip = rate_reciprocal(numerator);
     rate_numerator_key = numerator;
-  }
-  if (denominator != rate_denominator_key) {
-    rate_denominator_recip = rate_reciprocal(denominator);
-    rate_denominator_key = denominator;
   }
 }
 
@@ -58,21 +52,17 @@ int playback_plan_set(umh_playback_plan_t *plan, const umh_playback_plan_wire_t 
 {
   if (plan == NULL || wire == NULL || wire->rate_numerator == 0u || wire->rate_denominator == 0u ||
       wire->start_mode > UMH_PLAN_START_FRAME_BOUNDARY ||
+      wire->start_mode == UMH_PLAN_START_RESERVED ||
       wire->repeat_mode > UMH_PLAN_STOP || wire->underrun_policy > UMH_UNDERRUN_REPORT ||
       wire->route != 0u) return -1;
   memcpy(&plan->wire, wire, sizeof(*wire));
   plan->configured = 1u;
   plan->running = 0u;
-  plan->prebuffered = 0u;
-  plan->trigger_seen = 0u;
-  plan->source_time = 0u;
-  plan->output_time = 0u;
   plan->origin_source_time = 0u;
   plan->origin_output_time = 0u;
   plan->origin_valid = 0u;
   plan->underrun_reported = 0u;
   plan->underrun_active = 0u;
-  plan->loop_prepared = 0u;
   plan->current_frame = 0u;
   plan->loop_iteration = 0u;
   return 0;
@@ -83,47 +73,29 @@ void playback_plan_clear(umh_playback_plan_t *plan)
   if (plan != NULL) memset(plan, 0, sizeof(*plan));
 }
 
-int playback_plan_start(umh_playback_plan_t *plan, uint64_t device_time,
-                        uint16_t buffered_frames, uint64_t source_origin_time)
+int playback_plan_start(umh_playback_plan_t *plan, uint16_t buffered_frames,
+                        uint64_t source_origin_time)
 {
   if (plan == NULL || plan->configured == 0u) return -1;
   if (buffered_frames < plan->wire.prebuffer_frames) return -2;
-  plan->running = plan->wire.start_mode == UMH_PLAN_START_TRIGGER ? 0u : 1u;
-  plan->prebuffered = 1u;
-  plan->output_time = device_time;
-  plan->source_time = source_origin_time;
-  plan->origin_source_time = source_origin_time;
+  plan->running = 1u;
   plan->origin_valid = 0u;
+  plan->origin_source_time = source_origin_time;
   plan->underrun_reported = 0u;
   plan->underrun_active = 0u;
+  plan->current_frame = 0u;
   plan->loop_iteration = 0u;
-  plan->loop_prepared = 0u;
   return 0;
 }
 
 void playback_plan_stop(umh_playback_plan_t *plan)
 {
-  if (plan != NULL) { plan->running = 0u; plan->origin_valid = 0u; plan->prebuffered = 0u; }
+  if (plan != NULL) { plan->running = 0u; plan->origin_valid = 0u; }
 }
 
-void playback_plan_tick(umh_playback_plan_t *plan, uint64_t device_time,
-                        uint32_t elapsed_us, uint16_t buffered_frames)
+void playback_plan_tick(umh_playback_plan_t *plan, uint16_t buffered_frames)
 {
-  uint32_t numerator;
-  uint32_t denominator;
   if (plan == NULL || plan->running == 0u) return;
-  numerator = plan->wire.rate_numerator;
-  denominator = plan->wire.rate_denominator;
-  plan->output_time = device_time;
-  if (numerator == denominator) {
-    /* Unity rate is the normal case and must not pay a 64-bit division on
-     * every render-loop iteration (the render task calls this per frame). */
-    plan->source_time += elapsed_us;
-  } else {
-    rate_reciprocals_refresh(numerator, denominator);
-    plan->source_time += rate_divide((uint64_t)elapsed_us * numerator, denominator,
-                                     rate_denominator_recip);
-  }
   if (buffered_frames == 0u && plan->current_frame != 0u) {
     if (plan->underrun_active == 0u) {
       plan->underrun_active = 1u;
@@ -135,55 +107,36 @@ void playback_plan_tick(umh_playback_plan_t *plan, uint64_t device_time,
   }
 }
 
-uint8_t playback_plan_frame_due(umh_playback_plan_t *plan, uint64_t frame_source_time,
-                                uint64_t device_time)
+uint8_t playback_plan_frame_output_time(umh_playback_plan_t *plan,
+                                        uint64_t frame_source_time,
+                                        uint64_t device_time,
+                                        uint64_t *output_time)
 {
   uint64_t elapsed_source;
   uint64_t elapsed_output;
   uint32_t numerator;
   uint32_t denominator;
-  if (plan == NULL || plan->running == 0u) return 0u;
+  if (plan == NULL || output_time == NULL || plan->running == 0u ||
+      plan->wire.rate_numerator == 0u || frame_source_time < plan->origin_source_time)
+    return 0u;
   numerator = plan->wire.rate_numerator;
   denominator = plan->wire.rate_denominator;
   if (plan->origin_valid == 0u) {
     plan->origin_output_time = device_time;
     if (plan->wire.start_mode == UMH_PLAN_START_DEVICE_TIME &&
-        plan->wire.start_time > plan->origin_output_time)
+        plan->wire.start_time > device_time)
       plan->origin_output_time = plan->wire.start_time;
     plan->origin_valid = 1u;
   }
-  if (frame_source_time < plan->origin_source_time || numerator == 0u) return 0u;
   elapsed_source = frame_source_time - plan->origin_source_time;
   if (numerator == denominator) {
     elapsed_output = elapsed_source;
   } else {
-    rate_reciprocals_refresh(numerator, denominator);
-    elapsed_output = rate_divide(elapsed_source * denominator, numerator, rate_numerator_recip);
-  }
-  if (device_time < plan->origin_output_time) return 0u;
-  return device_time - plan->origin_output_time >= elapsed_output ? 1u : 0u;
-}
-
-uint8_t playback_plan_frame_output_time(const umh_playback_plan_t *plan,
-                                    uint64_t frame_source_time,
-                                    uint64_t *output_time)
-{
-  uint64_t elapsed_source;
-  uint64_t elapsed_output;
-  uint32_t numerator;
-  uint32_t denominator;
-  if (plan == NULL || output_time == NULL || plan->configured == 0u ||
-      plan->origin_valid == 0u || plan->wire.rate_numerator == 0u ||
-      frame_source_time < plan->origin_source_time) return 0u;
-  numerator = plan->wire.rate_numerator;
-  denominator = plan->wire.rate_denominator;
-  elapsed_source = frame_source_time - plan->origin_source_time;
-  if (numerator == denominator) {
-    elapsed_output = elapsed_source;
-  } else {
-    rate_reciprocals_refresh(numerator, denominator);
-    if (rate_denominator_recip != 0u && elapsed_source >= rate_denominator_recip) return 0u;
-    elapsed_output = rate_divide(elapsed_source * denominator, numerator, rate_numerator_recip);
+    rate_reciprocals_refresh(numerator);
+    if (elapsed_source > UINT32_MAX &&
+        rate_mulhi_u32(elapsed_source, denominator) != 0u) return 0u;
+    elapsed_output = rate_divide(elapsed_source * denominator, numerator,
+                                 rate_numerator_recip);
   }
   if (plan->origin_output_time > UINT64_MAX - elapsed_output) return 0u;
   *output_time = plan->origin_output_time + elapsed_output;
@@ -195,9 +148,7 @@ void playback_plan_frame_submitted(umh_playback_plan_t *plan)
   if (plan != NULL) ++plan->current_frame;
 }
 
-int playback_plan_prepare_loop(umh_playback_plan_t *plan,
-                               umh_frame_ring_t *frames,
-                               uint64_t device_time)
+int playback_plan_prepare_loop(umh_playback_plan_t *plan, umh_frame_ring_t *frames)
 {
   uint32_t next_iteration;
   if (plan == NULL || frames == NULL || plan->running == 0u) return 0;
@@ -206,8 +157,6 @@ int playback_plan_prepare_loop(umh_playback_plan_t *plan,
   next_iteration = plan->loop_iteration + 1u;
   if (frame_ring_restore_loop(frames, next_iteration) != 0) return -1;
   plan->loop_iteration = next_iteration;
-  plan->loop_prepared = 1u;
-  plan->output_time = device_time;
   plan->underrun_active = 0u;
   return 1;
 }

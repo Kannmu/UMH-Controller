@@ -24,13 +24,8 @@
 #define FPGA_STATUS_MOD_MODE      (1u << 15)
 /* Bit 12: this FPGA image has the MOD_FEED (0x1A) common-level FIFO. */
 #define FPGA_STATUS_MOD_FEED      (1u << 12)
-/* MOD_FEED: [0]=0x1A [1]=version [2..]=levels, no header.  The RTL ends the
- * frame at CS and pushes every byte after the version into the level FIFO, so
- * the block length is bounded only by the FIFO (256) and the wire counter
- * (509).  128 levels is the largest block that still leaves the FIFO one full
- * block of drain margin below its 256-entry depth.  The reply's byte 1 is the
- * FIFO fill before the transaction, consumed at one level per two carrier
- * periods (20 kHz). */
+/* MOD_FEED clocks command/version and up to 255 level bytes. Byte 1 of the
+ * status reply carries fill[7:0] and byte 14 carries fill[9:8]. */
 #define FPGA_MOD_BLOCK_MAX      255u
 #define FPGA_MOD_FIFO_DEPTH     1024u
 #define FPGA_MOD_OUTPUT_RATE_HZ 20000u
@@ -96,11 +91,6 @@ _Static_assert(sizeof(fpga_status_wire_t) == 16u, "FPGA status wire size");
 typedef struct {
   SPI_HandleTypeDef *spi;
   uint8_t tx[FPGA_TX_BUFFER_SIZE];
-  /* Second frame buffer: the frame transaction is left running on DMA while the
-   * caller does other work, and alternating buffers means the source of an
-   * in-flight transfer is never the one being packed.  Command traffic keeps
-   * using tx[] and always reaps the pending frame first. */
-  uint8_t tx_frame[FPGA_TX_BUFFER_SIZE];
   uint8_t rx[FPGA_TX_BUFFER_SIZE];
   uint16_t tx_length;
   uint32_t transaction_sequence;
@@ -125,8 +115,6 @@ typedef struct {
    * complete the bookkeeping of a frame that another task armed. */
   uint8_t xfer_pending;
   uint8_t xfer_kind;
-  uint8_t frame_buf;
-  uint8_t *xfer_buf;
 } fpga_link_t;
 
 /* Runtime logical-channel -> us_tx bit permutation.  Initialized to identity

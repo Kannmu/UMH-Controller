@@ -29,6 +29,8 @@
 #define UMH_PROFILE_CAP_MOTION_DISPLAY   (1u << 12)
 /* v7.4: 1024-point motion path, MOTION_UPLOAD CHUNKED. */
 #define UMH_PROFILE_CAP_MOTION_LONG_PATH (1u << 13)
+#define UMH_PROFILE_CAP_SYNC_INPUT       (1u << 14)
+#define UMH_PROFILE_CAP_CARRIER_SYNC     (1u << 15)
 
 _Static_assert(UMH_DEVICE_CHANNEL_COUNT == 84u, "device channel contract");
 _Static_assert(UMH_DEVICE_RGB_COUNT == 4u, "device RGB contract");

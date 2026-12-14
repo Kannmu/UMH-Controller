@@ -134,12 +134,8 @@ typedef struct __attribute__((packed)) {
 
 _Static_assert(sizeof(umh_mod_config_wire_t) == 20u, "modulation config wire size");
 
-/* Multi-focus extension.  A base config may be followed by extra_point_count
- * and that many 14-byte points.  All points share the same common envelope; the
- * device renders their combined phase image once, so a multi-focus field, a
- * beam-shaping pattern or a defoaming pattern needs no extra real-time
- * bandwidth.  Devices without this capability ignore/reject the extension and
- * continue to accept the 20-byte base form. */
+/* A base config may be followed by extra_point_count and that many 14-byte
+ * points. All points share the same envelope and are rendered once. */
 #define UMH_MOD_MAX_POINTS 8u
 #define UMH_MOD_MAX_EXTRA_POINTS (UMH_MOD_MAX_POINTS - 1u)
 

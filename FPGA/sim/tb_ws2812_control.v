@@ -1,98 +1,90 @@
 `timescale 1ns/1ps
 
 module tb_ws2812_control;
-    reg clk;
-    reg enable;
-    reg [7:0] g, r, b;
+    reg clk = 1'b0;
+    reg enable = 1'b0;
+    reg [23:0] grb = 24'hA5_3C_96;
     wire data_out;
+    wire frame_done;
+    integer cycle_count = 0;
+    integer frame_done_count = 0;
+    integer pulse_count = 0;
+    integer high_cycles = 0;
+    integer frame_starts = 0;
+    integer first_start_cycle = -1;
+    integer second_start_cycle = -1;
+    integer last_rise_cycle = -1;
+    integer enable_cycle;
+    reg previous_data = 1'b0;
 
-    // Clock generation: 128 MHz (7.8125 ns period)
-    initial begin
-        clk = 0;
-        forever #3.90625 clk = ~clk;
-    end
+    always #7.8125 clk = ~clk;
 
-    // Instantiate WS2812 module
     ws2812_stream dut (
         .clk(clk),
         .enable(enable),
-        .grb({g,r,b}),
-
-
-        .data_out(data_out)
+        .grb(grb),
+        .data_out(data_out),
+        .frame_done(frame_done)
     );
 
-    // Test sequence
+    always @(posedge clk) begin
+        cycle_count = cycle_count + 1;
+        if (frame_done) frame_done_count = frame_done_count + 1;
+    end
+
+    always @(negedge clk) begin
+        if (data_out) begin
+            if (!previous_data) begin
+                if ((pulse_count % 24) == 0) begin
+                    frame_starts = frame_starts + 1;
+                    if (frame_starts == 1) first_start_cycle = cycle_count;
+                    if (frame_starts == 2) second_start_cycle = cycle_count;
+                end else if (cycle_count - last_rise_cycle != 80) begin
+                    $fatal(1, "bit-cell interval was %0d clocks", cycle_count - last_rise_cycle);
+                end
+                last_rise_cycle = cycle_count;
+            end
+            high_cycles = high_cycles + 1;
+        end else if (high_cycles != 0) begin
+            if (high_cycles != 20 && high_cycles != 40)
+                $fatal(1, "invalid WS2812 high pulse: %0d clocks", high_cycles);
+            if ((high_cycles == 40) !== grb[23 - (pulse_count % 24)])
+                $fatal(1, "bit %0d pulse width %0d disagrees with GRB %h",
+                       pulse_count % 24, high_cycles, grb);
+            pulse_count = pulse_count + 1;
+            high_cycles = 0;
+        end
+        previous_data = data_out;
+    end
+
     initial begin
-        $dumpfile("tb_ws2812_control.vcd");
-        $dumpvars(0, tb_ws2812_control);
+        repeat (8) @(negedge clk);
+        enable_cycle = cycle_count;
+        enable = 1'b1;
+        wait (frame_done_count == 1);
+        if (first_start_cycle < 20000 || first_start_cycle > 20003)
+            $fatal(1, "first pulse started on clock %0d after power-on", first_start_cycle);
 
-        // Initial state
-        enable = 0;
-        g = 8'd0;
-        r = 8'd0;
-        b = 8'd0;
+        enable = 1'b0;
+        repeat (21000) @(negedge clk);
+        grb = 24'h12_E4_81;
+        enable_cycle = cycle_count;
+        enable = 1'b1;
+        wait (frame_starts == 2);
+        if (second_start_cycle - enable_cycle > 2)
+            $fatal(1, "qualified idle delayed refresh by %0d clocks",
+                   second_start_cycle - enable_cycle);
+        wait (frame_done_count == 2);
+        if (pulse_count != 48)
+            $fatal(1, "expected 48 data bits, observed %0d", pulse_count);
 
-        #1000;
-
-        // Test 1: Enable with RED color
-        $display("Test 1: RED (255, 0, 0)");
-        r = 8'd255;
-        g = 8'd0;
-        b = 8'd0;
-        enable = 1;
-        #100000;  // Wait for one complete frame
-
-        // Test 2: Change to GREEN
-        $display("Test 2: GREEN (0, 255, 0)");
-        r = 8'd0;
-        g = 8'd255;
-        b = 8'd0;
-        #100000;
-
-        // Test 3: Change to BLUE
-        $display("Test 3: BLUE (0, 0, 255)");
-        r = 8'd0;
-        g = 8'd0;
-        b = 8'd255;
-        #100000;
-
-        // Test 4: WHITE
-        $display("Test 4: WHITE (255, 255, 255)");
-        r = 8'd255;
-        g = 8'd255;
-        b = 8'd255;
-        #100000;
-
-        // Test 5: Disable (should turn off)
-        $display("Test 5: DISABLE");
-        enable = 0;
-        #100000;
-
-        // Test 6: Enable again with different color
-        $display("Test 6: Re-enable with BLUE");
-        r = 8'd0;
-        g = 8'd0;
-        b = 8'd255;
-        enable = 1;
-        #100000;
-
-        $display("Simulation completed");
+        enable = 1'b0;
+        $display("PASS: WS2812 cold-start reset, immediate idle refresh, and exact GRB pulse timings");
         $finish;
     end
 
-    // Monitor data output transitions
-    integer high_count, low_count;
-    always @(posedge clk) begin
-        if (data_out)
-            high_count = high_count + 1;
-        else
-            low_count = low_count + 1;
-    end
-
     initial begin
-        high_count = 0;
-        low_count = 0;
+        #2000000;
+        $fatal(1, "simulation timeout");
     end
-
 endmodule

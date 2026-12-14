@@ -24,7 +24,7 @@ module ws2812_stream (
     assign data_out = data_out_reg;
 
     always @(posedge clk) begin
-        if (!enable) begin
+        if (!enable && state != ST_RESET) begin
             data_out_reg <= 1'b0;
             state <= ST_RESET;
             reset_count <= 15'd0;
@@ -34,8 +34,10 @@ module ws2812_stream (
             case (state)
                 ST_RESET: begin
                     data_out_reg <= 1'b0;
-                    if (reset_count == RESET_CYCLES) state <= ST_LOAD;
-                    else reset_count <= reset_count + 15'd1;
+                    if (reset_count != RESET_CYCLES)
+                        reset_count <= reset_count + 15'd1;
+                    else if (enable)
+                        state <= ST_LOAD;
                 end
                 ST_LOAD: begin
                     shift_register <= grb;

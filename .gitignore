@@ -99,3 +99,5 @@ tmp/
 *.vvp
 FPGA/program_*.log
 Utiles/bench/
+
+*__pycache__/

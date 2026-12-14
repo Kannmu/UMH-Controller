@@ -1,4 +1,5 @@
 #include "motion_engine.h"
+#include "carrier_sync.h"
 #include "umh_fast_math.h"
 #include "umh_utils.h"
 #include "cordic.h"
@@ -854,7 +855,7 @@ uint32_t motion_engine_service(umh_motion_engine_t *engine,
   float desired_x, desired_y, desired_z;
   float desired_level, desired_palette;
   float level_scale;
-  uint8_t rgb_level;
+  uint8_t rgb_level, carrier_phase;
   int result;
   if (wait_us == NULL) return 0u;
   *wait_us = 1000u;
@@ -862,6 +863,13 @@ uint32_t motion_engine_service(umh_motion_engine_t *engine,
   if (motion_lock(engine) != 0) return 0u;
   if (engine->state != UMH_MOTION_STATE_RUNNING &&
       engine->state != UMH_MOTION_STATE_STOPPING) {
+    motion_unlock(engine);
+    return 0u;
+  }
+  if (carrier_sync_motion_phase(&carrier_phase) == 0u) {
+    /* Do not submit uncorrected frames. Retain ownership to retry an I/O failure. */
+    if (fpga_link_safe_stop(link) == 0) motion_finish_stop(engine, NULL);
+    else ++engine->frame_errors;
     motion_unlock(engine);
     return 0u;
   }
@@ -1045,6 +1053,11 @@ uint32_t motion_engine_service(umh_motion_engine_t *engine,
       motion_unlock(engine);
       return 0u;
     }
+  }
+  if (carrier_phase != 0u) {
+    for (uint8_t i = 0u; i < UMH_DEVICE_CHANNEL_COUNT; ++i)
+      if (frame.channels[i].level != 0u)
+        frame.channels[i].phase = (uint8_t)(frame.channels[i].phase + carrier_phase);
   }
   motion_record_render(engine, DWT->CYCCNT - render_start_cycles);
   frame.sequence = engine->frame_sequence++;

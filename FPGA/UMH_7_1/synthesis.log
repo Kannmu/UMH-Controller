@@ -5,7 +5,7 @@ Copyright (c) 1995 AT&T Corp.   All rights reserved.
 Copyright (c) 1995-2001 Lucent Technologies Inc.  All rights reserved.
 Copyright (c) 2001 Agere Systems   All rights reserved.
 Copyright (c) 2002-2023 Lattice Semiconductor Corporation,  All rights reserved.
-Tue Oct 27 21:38:36 2026
+Thu Oct 29 14:18:27 2026
 
 
 Command Line:  synthesis -f UMH_7_UMH_7_1_lattice.synproj 
@@ -80,22 +80,22 @@ Analyzing Verilog file D:/Software/Lattice Diamond/diamond/3.13/ispfpga/userware
 Compile design.
 Compile Design Begin
 Analyzing Verilog file d:/data/onedrive/projects/umh/software/umh controller/fpga/src/umh_fpga_top.v. VERI-1482
-WARNING - synthesis: d:/data/onedrive/projects/umh/software/umh controller/fpga/src/umh_fpga_top.v(468): identifier pcm_read_end_byte is used before its declaration. VERI-1875
+WARNING - synthesis: d:/data/onedrive/projects/umh/software/umh controller/fpga/src/umh_fpga_top.v(458): identifier pcm_read_end_byte is used before its declaration. VERI-1875
 Analyzing Verilog file d:/data/onedrive/projects/umh/software/umh controller/fpga/src/ws2812_stream.v. VERI-1482
 Analyzing Verilog file d:/data/onedrive/projects/umh/software/umh controller/fpga/src/spi_mic_stream.v. VERI-1482
 Analyzing Verilog file D:/Software/Lattice Diamond/diamond/3.13/ispfpga/userware/NT/SYNTHESIS_HEADERS/machxo2.v. VERI-1482
 Top module name (Verilog): umh_fpga_top
-INFO - synthesis: d:/data/onedrive/projects/umh/software/umh controller/fpga/src/umh_fpga_top.v(83): compiling module umh_fpga_top. VERI-1018
+INFO - synthesis: d:/data/onedrive/projects/umh/software/umh controller/fpga/src/umh_fpga_top.v(73): compiling module umh_fpga_top. VERI-1018
 INFO - synthesis: D:/Software/Lattice Diamond/diamond/3.13/ispfpga/userware/NT/SYNTHESIS_HEADERS/machxo2.v(1730): compiling module EHXPLLJ(CLKFB_DIV=8,CLKOP_CPHASE=7,FEEDBK_PATH="INT_DIVA"). VERI-1018
-WARNING - synthesis: d:/data/onedrive/projects/umh/software/umh controller/fpga/src/umh_fpga_top.v(267): expression size 5 truncated to fit in target size 4. VERI-1209
-INFO - synthesis: d:/data/onedrive/projects/umh/software/umh controller/fpga/src/umh_fpga_top.v(23): compiling module umh_channel_ram18. VERI-1018
-INFO - synthesis: d:/data/onedrive/projects/umh/software/umh controller/fpga/src/umh_fpga_top.v(37): compiling module umh_toggle_ram84. VERI-1018
-INFO - synthesis: d:/data/onedrive/projects/umh/software/umh controller/fpga/src/umh_fpga_top.v(53): compiling module umh_mic_iq_ram. VERI-1018
-INFO - synthesis: d:/data/onedrive/projects/umh/software/umh controller/fpga/src/umh_fpga_top.v(69): compiling module umh_level_fifo. VERI-1018
-WARNING - synthesis: d:/data/onedrive/projects/umh/software/umh controller/fpga/src/umh_fpga_top.v(441): expression size 5 truncated to fit in target size 1. VERI-1209
+WARNING - synthesis: d:/data/onedrive/projects/umh/software/umh controller/fpga/src/umh_fpga_top.v(257): expression size 5 truncated to fit in target size 4. VERI-1209
+INFO - synthesis: d:/data/onedrive/projects/umh/software/umh controller/fpga/src/umh_fpga_top.v(23): compiling module umh_dual_clock_ram. VERI-1018
+INFO - synthesis: d:/data/onedrive/projects/umh/software/umh controller/fpga/src/umh_fpga_top.v(40): compiling module umh_toggle_ram84. VERI-1018
+INFO - synthesis: d:/data/onedrive/projects/umh/software/umh controller/fpga/src/umh_fpga_top.v(56): compiling module umh_mic_iq_ram. VERI-1018
+INFO - synthesis: d:/data/onedrive/projects/umh/software/umh controller/fpga/src/umh_fpga_top.v(23): compiling module umh_dual_clock_ram(ADDR_BITS=10). VERI-1018
+WARNING - synthesis: d:/data/onedrive/projects/umh/software/umh controller/fpga/src/umh_fpga_top.v(431): expression size 5 truncated to fit in target size 1. VERI-1209
 INFO - synthesis: d:/data/onedrive/projects/umh/software/umh controller/fpga/src/ws2812_stream.v(3): compiling module ws2812_stream. VERI-1018
 INFO - synthesis: d:/data/onedrive/projects/umh/software/umh controller/fpga/src/spi_mic_stream.v(4): compiling module spi_mic_stream. VERI-1018
-WARNING - synthesis: d:/data/onedrive/projects/umh/software/umh controller/fpga/src/umh_fpga_top.v(122): input port ENCLKOS is not connected on this instance. VDB-1013
+WARNING - synthesis: d:/data/onedrive/projects/umh/software/umh controller/fpga/src/umh_fpga_top.v(112): input port ENCLKOS is not connected on this instance. VDB-1013
 Loading NGL library 'D:/Software/Lattice Diamond/diamond/3.13/ispfpga/xo2c00a/data/xo2alib.ngl'...
 Loading NGL library 'D:/Software/Lattice Diamond/diamond/3.13/ispfpga/xo2c00/data/xo2clib.ngl'...
 Loading NGL library 'D:/Software/Lattice Diamond/diamond/3.13/ispfpga/mg5g00/data/mg5glib.ngl'...
@@ -202,6 +202,41 @@ original encoding -> new encoding (one-hot encoding)
 
  101 -> 100000
 
+INFO - synthesis: Extracted state machine for register '\mic_stream_i/record_index' with one-hot encoding
+original encoding -> new encoding (one-hot encoding)
+
+ 0000 -> 0000000000000001
+
+ 0001 -> 0000000000000010
+
+ 0010 -> 0000000000000100
+
+ 0011 -> 0000000000001000
+
+ 0100 -> 0000000000010000
+
+ 0101 -> 0000000000100000
+
+ 0110 -> 0000000001000000
+
+ 0111 -> 0000000010000000
+
+ 1000 -> 0000000100000000
+
+ 1001 -> 0000001000000000
+
+ 1010 -> 0000010000000000
+
+ 1011 -> 0000100000000000
+
+ 1100 -> 0001000000000000
+
+ 1101 -> 0010000000000000
+
+ 1110 -> 0100000000000000
+
+ 1111 -> 1000000000000000
+
 INFO - synthesis: Extracted state machine for register '\ws2812_i/state' with one-hot encoding
 original encoding -> new encoding (one-hot encoding)
 
@@ -214,34 +249,34 @@ original encoding -> new encoding (one-hot encoding)
 
 
 
-WARNING - synthesis: Bit 95 of Register \mic_stream_i/hold is stuck at Zero
-WARNING - synthesis: Bit 94 of Register \mic_stream_i/hold is stuck at Zero
-WARNING - synthesis: Bit 93 of Register \mic_stream_i/hold is stuck at Zero
-WARNING - synthesis: Bit 92 of Register \mic_stream_i/hold is stuck at Zero
-WARNING - synthesis: Bit 91 of Register \mic_stream_i/hold is stuck at Zero
-WARNING - synthesis: Bit 90 of Register \mic_stream_i/hold is stuck at Zero
-WARNING - synthesis: Bit 89 of Register \mic_stream_i/hold is stuck at Zero
-WARNING - synthesis: Bit 88 of Register \mic_stream_i/hold is stuck at Zero
-WARNING - synthesis: Bit 71 of Register \mic_stream_i/hold is stuck at Zero
-WARNING - synthesis: Bit 70 of Register \mic_stream_i/hold is stuck at Zero
-WARNING - synthesis: Bit 69 of Register \mic_stream_i/hold is stuck at Zero
-WARNING - synthesis: Bit 68 of Register \mic_stream_i/hold is stuck at Zero
-WARNING - synthesis: Bit 67 of Register \mic_stream_i/hold is stuck at Zero
-WARNING - synthesis: Bit 66 of Register \mic_stream_i/hold is stuck at Zero
-WARNING - synthesis: Bit 65 of Register \mic_stream_i/hold is stuck at Zero
-WARNING - synthesis: Bit 47 of Register \mic_stream_i/hold is stuck at Zero
-WARNING - synthesis: Bit 46 of Register \mic_stream_i/hold is stuck at Zero
-WARNING - synthesis: Bit 45 of Register \mic_stream_i/hold is stuck at Zero
-WARNING - synthesis: Bit 44 of Register \mic_stream_i/hold is stuck at Zero
-WARNING - synthesis: Bit 43 of Register \mic_stream_i/hold is stuck at Zero
-WARNING - synthesis: Bit 42 of Register \mic_stream_i/hold is stuck at Zero
-WARNING - synthesis: Bit 40 of Register \mic_stream_i/hold is stuck at Zero
-WARNING - synthesis: Bit 23 of Register \mic_stream_i/hold is stuck at Zero
-WARNING - synthesis: Bit 22 of Register \mic_stream_i/hold is stuck at Zero
-WARNING - synthesis: Bit 21 of Register \mic_stream_i/hold is stuck at Zero
-WARNING - synthesis: Bit 20 of Register \mic_stream_i/hold is stuck at Zero
-WARNING - synthesis: Bit 19 of Register \mic_stream_i/hold is stuck at Zero
-WARNING - synthesis: Bit 18 of Register \mic_stream_i/hold is stuck at Zero
+WARNING - synthesis: Bit 23 of Register \mic_stream_i/mic1 is stuck at Zero
+WARNING - synthesis: Bit 22 of Register \mic_stream_i/mic1 is stuck at Zero
+WARNING - synthesis: Bit 21 of Register \mic_stream_i/mic1 is stuck at Zero
+WARNING - synthesis: Bit 20 of Register \mic_stream_i/mic1 is stuck at Zero
+WARNING - synthesis: Bit 19 of Register \mic_stream_i/mic1 is stuck at Zero
+WARNING - synthesis: Bit 18 of Register \mic_stream_i/mic1 is stuck at Zero
+WARNING - synthesis: Bit 17 of Register \mic_stream_i/mic1 is stuck at Zero
+WARNING - synthesis: Bit 23 of Register \mic_stream_i/mic2 is stuck at Zero
+WARNING - synthesis: Bit 22 of Register \mic_stream_i/mic2 is stuck at Zero
+WARNING - synthesis: Bit 21 of Register \mic_stream_i/mic2 is stuck at Zero
+WARNING - synthesis: Bit 20 of Register \mic_stream_i/mic2 is stuck at Zero
+WARNING - synthesis: Bit 19 of Register \mic_stream_i/mic2 is stuck at Zero
+WARNING - synthesis: Bit 18 of Register \mic_stream_i/mic2 is stuck at Zero
+WARNING - synthesis: Bit 16 of Register \mic_stream_i/mic2 is stuck at Zero
+WARNING - synthesis: Bit 23 of Register \mic_stream_i/mic3 is stuck at Zero
+WARNING - synthesis: Bit 22 of Register \mic_stream_i/mic3 is stuck at Zero
+WARNING - synthesis: Bit 21 of Register \mic_stream_i/mic3 is stuck at Zero
+WARNING - synthesis: Bit 20 of Register \mic_stream_i/mic3 is stuck at Zero
+WARNING - synthesis: Bit 19 of Register \mic_stream_i/mic3 is stuck at Zero
+WARNING - synthesis: Bit 18 of Register \mic_stream_i/mic3 is stuck at Zero
+WARNING - synthesis: Bit 23 of Register \mic_stream_i/mic0 is stuck at Zero
+WARNING - synthesis: Bit 22 of Register \mic_stream_i/mic0 is stuck at Zero
+WARNING - synthesis: Bit 21 of Register \mic_stream_i/mic0 is stuck at Zero
+WARNING - synthesis: Bit 20 of Register \mic_stream_i/mic0 is stuck at Zero
+WARNING - synthesis: Bit 19 of Register \mic_stream_i/mic0 is stuck at Zero
+WARNING - synthesis: Bit 18 of Register \mic_stream_i/mic0 is stuck at Zero
+WARNING - synthesis: Bit 17 of Register \mic_stream_i/mic0 is stuck at Zero
+WARNING - synthesis: Bit 16 of Register \mic_stream_i/mic0 is stuck at Zero
 ######## Found 5 RTL RAMs in the design.
 ######## Mapping RTL RAM \event_ram/mem to 5 EBR blocks in PSEUDO_DUAL_PORT Mode
 
@@ -253,20 +288,23 @@ WARNING - synthesis: Bit 18 of Register \mic_stream_i/hold is stuck at Zero
 
 ######## Mapping RTL RAM pcm_fifo to 8 Distributed blocks in PSEUDO_DUAL_PORT Mode
 
-WARNING - synthesis: d:/data/onedrive/projects/umh/software/umh controller/fpga/src/umh_fpga_top.v(1026): Register mic_saturated_1342 is stuck at Zero. VDB-5013
+WARNING - synthesis: d:/data/onedrive/projects/umh/software/umh controller/fpga/src/spi_mic_stream.v(33): Register \mic_stream_i/record_index_FSM__i4 is stuck at Zero. VDB-5013
+WARNING - synthesis: d:/data/onedrive/projects/umh/software/umh controller/fpga/src/umh_fpga_top.v(1016): Register mic_saturated_1342 is stuck at Zero. VDB-5013
 GSR instance connected to net fpga_cs_n_N_2472.
 WARNING - synthesis: Initial value found on instance ws2812_settle_i0_i0 will be ignored.
+WARNING - synthesis: Initial value found on instance ws2812_settle_i0_i3 will be ignored.
+WARNING - synthesis: Initial value found on instance ws2812_settle_i0_i2 will be ignored.
+WARNING - synthesis: Initial value found on instance ws2812_settle_i0_i1 will be ignored.
 WARNING - synthesis: Initial value found on instance mic_warm_1310 will be ignored.
 WARNING - synthesis: Initial value found on instance mic_cfg_count_i0 will be ignored.
 WARNING - synthesis: Initial value found on instance mic_run_state_i0 will be ignored.
 WARNING - synthesis: Initial value found on instance mic_cfg_gap_i2 will be ignored.
-WARNING - synthesis: Initial value found on instance ws2812_settle_i0_i1 will be ignored.
-WARNING - synthesis: Initial value found on instance ws2812_settle_i0_i2 will be ignored.
-WARNING - synthesis: Initial value found on instance ws2812_settle_i0_i3 will be ignored.
 WARNING - synthesis: Initial value found on instance build_mod_1305 will be ignored.
 WARNING - synthesis: Initial value found on instance pcm_read_count_latched_spi_i0_i4 will be ignored.
 WARNING - synthesis: Initial value found on instance ws2812_frames_left_i1 will be ignored.
 WARNING - synthesis: Initial value found on instance mic_cfg_settle_i2 will be ignored.
+Duplicate register/latch removal. \mic_stream_i/mic1__i17 is a one-to-one match with \mic_stream_i/mic2__i17.
+Duplicate register/latch removal. \mic_stream_i/mic3__i17 is a one-to-one match with \mic_stream_i/mic1__i17.
 Applying 1.000000 MHz constraint to all clocks
 
 Results of NGD DRC are available in umh_fpga_top_drc.log.
@@ -278,31 +316,33 @@ All blocks are expanded and NGD expansion is successful.
 Writing NGD file UMH_7_UMH_7_1.ngd.
 
 ################### Begin Area Report (umh_fpga_top)######################
-Number of register bits => 1355 of 2427 (55 % )
-CCU2D => 230
+Number of register bits => 1357 of 2427 (55 % )
+CCU2D => 226
 DP8KC => 2
 DPR16X4C => 8
 EHXPLLJ => 1
 FD1P3AX => 588
 FD1P3AY => 8
-FD1P3DX => 72
+FD1P3BX => 1
+FD1P3DX => 68
 FD1P3IX => 273
 FD1P3JX => 17
 FD1S3AX => 291
 FD1S3AY => 3
+FD1S3DX => 5
 FD1S3IX => 100
 FD1S3JX => 2
 GSR => 1
 IB => 8
 INV => 2
-L6MUX21 => 6
-LUT4 => 1081
-MUX21 => 17
+L6MUX21 => 15
+LUT4 => 1068
+MUX21 => 12
 OB => 87
 OBZ => 1
 OFS1P3IX => 1
 PDPW8KC => 6
-PFUMX => 63
+PFUMX => 65
 ################### End Area Report ##################
 
 ################### Begin BlackBox Report ######################
@@ -317,18 +357,18 @@ Number of Clocks: 4
   Net : spi_mic_sck_c, loads : 1
   Net : fpga_clk_8m_c, loads : 1
 Clock Enable Nets
-Number of Clock Enables: 104
+Number of Clock Enables: 103
 Top 10 highest fanout Clock Enables:
-  Net : mic_stream_i/sck_N_3140_enable_72, loads : 74
   Net : fpga_cs_n_c, loads : 74
-  Net : pll_clk_enable_495, loads : 64
-  Net : pll_clk_enable_433, loads : 64
-  Net : pll_clk_enable_602, loads : 60
-  Net : pll_clk_enable_370, loads : 39
-  Net : pll_clk_enable_342, loads : 32
-  Net : pll_clk_enable_594, loads : 32
-  Net : pll_clk_enable_586, loads : 32
-  Net : ws2812_i/pll_clk_enable_563, loads : 27
+  Net : mic_stream_i/mic0_23__N_3200, loads : 66
+  Net : pll_clk_enable_426, loads : 64
+  Net : pll_clk_enable_488, loads : 64
+  Net : pll_clk_enable_589, loads : 59
+  Net : pll_clk_enable_363, loads : 40
+  Net : pll_clk_enable_335, loads : 32
+  Net : pll_clk_enable_585, loads : 32
+  Net : ws2812_i/pll_clk_enable_551, loads : 32
+  Net : pll_clk_enable_577, loads : 32
 Highest fanout non-clock nets
 Top 10 highest fanout non-clock nets:
   Net : mic_run_state_1_N_2410_1, loads : 112
@@ -336,11 +376,11 @@ Top 10 highest fanout non-clock nets:
   Net : running, loads : 86
   Net : wrap_s5, loads : 84
   Net : ev_run_hold_s5_83__N_1649, loads : 84
+  Net : spi_mic_cs_n_c, loads : 75
   Net : fpga_cs_n_c, loads : 74
-  Net : mic_stream_i/sck_N_3140_enable_72, loads : 74
-  Net : spi_mic_cs_n_c, loads : 73
-  Net : sck_N_3140, loads : 72
-  Net : pll_clk_enable_433, loads : 64
+  Net : sck_N_3068, loads : 74
+  Net : mic_stream_i/mic0_23__N_3200, loads : 66
+  Net : pll_clk_enable_426, loads : 64
 ################### End Clock Report ##################
 
 Timing Report Summary
@@ -350,13 +390,13 @@ Constraint                              |   Constraint|       Actual|Levels
 --------------------------------------------------------------------------------
                                         |             |             |
 create_clock -period 1000.000000 -name  |             |             |
-clk2 [get_nets spi_mic_sck_c]           |    1.000 MHz|  113.494 MHz|     4  
+clk2 [get_nets spi_mic_sck_c]           |    1.000 MHz|  134.463 MHz|     4  
                                         |             |             |
 create_clock -period 1000.000000 -name  |             |             |
-clk1 [get_nets spi1_sck_c]              |    1.000 MHz|   47.454 MHz|    13  
+clk1 [get_nets spi1_sck_c]              |    1.000 MHz|   47.057 MHz|    13  
                                         |             |             |
 create_clock -period 1000.000000 -name  |             |             |
-clk0 [get_nets pll_clk]                 |    1.000 MHz|   55.282 MHz|    11  
+clk0 [get_nets pll_clk]                 |    1.000 MHz|   58.569 MHz|    11  
                                         |             |             |
 --------------------------------------------------------------------------------
 
@@ -364,8 +404,8 @@ clk0 [get_nets pll_clk]                 |    1.000 MHz|   55.282 MHz|    11
 All constraints were met.
 
 
-Peak Memory Usage: 95.867  MB
+Peak Memory Usage: 97.582  MB
 
 --------------------------------------------------------------
-Elapsed CPU time for LSE flow : 0.125  secs
+Elapsed CPU time for LSE flow : 0.859  secs
 --------------------------------------------------------------

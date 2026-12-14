@@ -35,8 +35,8 @@ always @(posedge dut.fpga_clk) begin
     cycle <= cycle + 1;
     swap_pending_d <= dut.swap_pending;
     if (dut.invalid_frame_sync) invalid_seen <= 1'b1;
-    if (dut.afifo_pop) begin
-        pop_level[pop_count % 1024] <= dut.afifo_q;
+    if (dut.feed_pop) begin
+        pop_level[pop_count % 1024] <= dut.feed_q;
         pop_cycle[pop_count % 1024] <= cycle;
         pop_count <= pop_count + 1;
         build_start <= cycle;
@@ -185,7 +185,7 @@ initial begin
     if (dut.running !== 1'b1) fail("full frame did not start the output engine");
     send_compact(8'h17, 8'd1, 32'd1);
     #100000;
-    if (dut.audio_mode !== 1'b1) fail("audio mode was not entered");
+    if (dut.mod_active !== 1'b1) fail("audio mode was not entered");
     send_frame(2'd1);
     #200000;
 
@@ -195,7 +195,7 @@ initial begin
     if (fill !== 8'd0) fail("status fill before the first block");
     #400000;
     if (pop_count !== 4) fail("short block pop count");
-    if (dut.pending_audio_level !== 8'd64) fail("level 64 was not adopted");
+    if (dut.pending_mod_level !== 8'd64) fail("level 64 was not adopted");
     if (dut.event_ram.mem[dut.active_bank ? (256 + 8'h40) : 8'h40][0] !== 1'b1 ||
         dut.event_ram.mem[dut.active_bank ? (256 + 8'h80) : 8'h80][0] !== 1'b1)
         fail("event table did not encode phase 0x40 level 0x40");
@@ -203,7 +203,7 @@ initial begin
     /* 2. Underrun: an empty FIFO holds the last level without rebuilds. */
     k = swap_count;
     #200000;
-    if (swap_count !== k || dut.pending_audio_level !== 8'd64 || dut.running !== 1'b1)
+    if (swap_count !== k || dut.pending_mod_level !== 8'd64 || dut.running !== 1'b1)
         fail("underrun did not hold the last level");
 
     /* 3. Status byte 1 reports the fill level; samples pop in order. */
@@ -277,17 +277,17 @@ initial begin
     #100000;
     k = pop_count;
     #200000;
-    if (dut.audio_mode !== 1'b0 || dut.afifo_fill !== 8'd0 || pop_count !== k ||
+    if (dut.mod_active !== 1'b0 || dut.feed_fill !== 8'd0 || pop_count !== k ||
         dut.us_tx !== 84'd0)
         fail("mode exit did not flush and silence");
     send_compact(8'h17, 8'd1, 32'd3);
     #100000;
-    if (dut.audio_mode !== 1'b1 || dut.afifo_fill !== 8'd0) fail("mode re-entry");
+    if (dut.mod_active !== 1'b1 || dut.feed_fill !== 8'd0) fail("mode re-entry");
 
     /* 6. Legacy per-sample commands are ignored, and not flagged invalid. */
     send_compact(8'h16, 8'd64, 32'd4);
     #100000;
-    if (dut.pending_audio_level !== 8'd0 || invalid_seen) fail("legacy 0x16 was not ignored");
+    if (dut.pending_mod_level !== 8'd0 || invalid_seen) fail("legacy 0x16 was not ignored");
 
     /* 7. STOP while streaming wins over the rebuild it races with. */
     for (i = 0; i < 32; i = i + 1) blk[i] = 8'd80;
@@ -295,7 +295,7 @@ initial begin
     #130000;
     send_header(8'h11);
     #200000;
-    if (dut.running !== 1'b0 || dut.audio_mode !== 1'b0 || dut.us_tx !== 84'd0)
+    if (dut.running !== 1'b0 || dut.mod_active !== 1'b0 || dut.us_tx !== 84'd0)
         fail("STOP during streaming");
 
     /* 8. Restart after STOP, then the link watchdog must stop the output

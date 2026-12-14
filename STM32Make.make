@@ -45,12 +45,17 @@ BUILD_DIRECTORY ?= build
 ######################################
 # Optimization
 ######################################
-# make -f STM32Make.make DEBUG=1   -> build/debug,   -Og for debugging
-# make -f STM32Make.make DEBUG=0   -> build/release, OPTIMIZATION (default -O2)
+# Optimization is switched based upon the DEBUG variable. If set to 1
+# it will be build in debug mode with the Og optimization flag (optimized for debugging).
+# If set to 0 (false) then by default the variable is used in the configuration yaml
+# This can also be overwritten using the environment variable or by overwriting it
+# by calling make with the OPTIMIZATION variable e.g.:
+# make -f STM32Make.make -j 16  OPTIMIZATION=Os
 
 # variable which determines if it is a debug build
 DEBUG ?= 1
 
+# debug flags when debug is defined
 OPTIMIZATION ?= -O2
 
 RELEASE_DIRECTORY = $(BUILD_DIRECTORY)/debug
@@ -60,7 +65,7 @@ ifeq ($(DEBUG),1)
   $(TARGET) := $(TARGET)-debug
   RELEASE_DIRECTORY := $(BUILD_DIRECTORY)/debug
 else
-  OPTIMIZATION_FLAGS += $(OPTIMIZATION) -fno-math-errno -fno-trapping-math -g3 -gdwarf-4
+  OPTIMIZATION_FLAGS += $(OPTIMIZATION)
   $(TARGET) := $(TARGET)-release
   RELEASE_DIRECTORY := $(BUILD_DIRECTORY)/release
 endif
@@ -81,19 +86,18 @@ Core/Src/device_profile.c \
 Core/Src/dma.c \
 Core/Src/eeprom_profile.c \
 Core/Src/flash_nor.c \
-Core/Src/flash_store.c \
 Core/Src/fmac.c \
 Core/Src/fpga_link.c \
 Core/Src/frame_ring.c \
 Core/Src/gpio.c \
-Core/Src/gun_trigger.c \
-Core/Src/gun_voice_dsp.c \
 Core/Src/hologram_engine.c \
 Core/Src/i2c.c \
 Core/Src/i2c_bus.c \
 Core/Src/input_events.c \
 Core/Src/main.c \
 Core/Src/motion_engine.c \
+Core/Src/carrier_sync.c \
+Core/Src/carrier_sync_tracker.c \
 Core/Src/oled_ssd1315.c \
 Core/Src/playback_plan.c \
 Core/Src/spatial_renderer.c \
@@ -112,12 +116,6 @@ Core/Src/umh_protocol.c \
 Core/Src/us_calibration.c \
 Core/Src/usb_audio.c \
 Core/Src/usb_audio_dsp.c \
-Drivers/CMSIS/DSP/Source/CommonTables/arm_common_tables.c \
-Drivers/CMSIS/DSP/Source/TransformFunctions/arm_bitreversal2.c \
-Drivers/CMSIS/DSP/Source/TransformFunctions/arm_cfft_f32.c \
-Drivers/CMSIS/DSP/Source/TransformFunctions/arm_cfft_radix8_f32.c \
-Drivers/CMSIS/DSP/Source/TransformFunctions/arm_rfft_fast_f32.c \
-Drivers/CMSIS/DSP/Source/TransformFunctions/arm_rfft_fast_init_f32.c \
 Drivers/STM32G4xx_HAL_Driver/Src/stm32g4xx_hal.c \
 Drivers/STM32G4xx_HAL_Driver/Src/stm32g4xx_hal_cordic.c \
 Drivers/STM32G4xx_HAL_Driver/Src/stm32g4xx_hal_cortex.c \
@@ -240,22 +238,12 @@ AS_DEFS =
 
 # C defines
 C_DEFS =  \
--DARM_DSP_CONFIG_TABLES \
--DARM_FFT_ALLOW_TABLES \
--DARM_TABLE_BITREVIDX_FLT_64 \
--DARM_TABLE_TWIDDLECOEF_F32_64 \
--DARM_TABLE_TWIDDLECOEF_RFFT_F32_128 \
 -DSTM32G491xx \
 -DUSE_HAL_DRIVER
 
 
 # CXX defines
 CXX_DEFS =  \
--DARM_DSP_CONFIG_TABLES \
--DARM_FFT_ALLOW_TABLES \
--DARM_TABLE_BITREVIDX_FLT_64 \
--DARM_TABLE_TWIDDLECOEF_F32_64 \
--DARM_TABLE_TWIDDLECOEF_RFFT_F32_128 \
 -DSTM32G491xx \
 -DUSE_HAL_DRIVER
 
@@ -292,10 +280,6 @@ CXXFLAGS = $(MCU) $(CXX_DEFS) $(C_INCLUDES) $(OPTIMIZATION_FLAGS)
 CFLAGS += -Wall -fdata-sections -ffunction-sections 
 ASFLAGS += -Wall -fdata-sections -ffunction-sections 
 CXXFLAGS += -fno-exceptions -fno-rtti 
-
-VOICE_DSP_OBJECTS = $(addprefix $(RELEASE_DIRECTORY)/,gun_voice_dsp.o arm_common_tables.o arm_cfft_f32.o arm_cfft_radix8_f32.o arm_bitreversal2.o arm_rfft_fast_f32.o arm_rfft_fast_init_f32.o)
-$(VOICE_DSP_OBJECTS): CFLAGS += -O3 -fno-math-errno -fno-trapping-math
-$(RELEASE_DIRECTORY)/usb_audio_dsp.o: CFLAGS += -O3 -fno-strict-aliasing
 
 # Generate dependency information
 CFLAGS += -MMD -MP -MF"$(@:%.o=%.d)"

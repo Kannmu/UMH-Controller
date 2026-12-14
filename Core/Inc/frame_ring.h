@@ -50,7 +50,7 @@ typedef struct {
   uint16_t loop_start_index;
   uint8_t loop_valid;
   uint8_t reserved;
-  uint64_t loop_origin_deadline;
+  uint64_t loop_latest_deadline;
   uint64_t loop_duration;
   uint32_t loop_iteration_last;
 } umh_frame_ring_t;

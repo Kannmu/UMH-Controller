@@ -11,8 +11,8 @@
 uint8_t fpga_logical_to_physical[UMH_DEVICE_CHANNEL_COUNT];
 static uint8_t fpga_channel_map_identity = 1u;
 
-static void cs_low(void) { HAL_GPIO_WritePin(FPGA_CS_GPIO_Port, FPGA_CS_Pin, GPIO_PIN_RESET); }
-static void cs_high(void) { HAL_GPIO_WritePin(FPGA_CS_GPIO_Port, FPGA_CS_Pin, GPIO_PIN_SET); }
+static void cs_low(void) { FPGA_CS_GPIO_Port->BSRR = (uint32_t)FPGA_CS_Pin << 16; }
+static void cs_high(void) { FPGA_CS_GPIO_Port->BSRR = FPGA_CS_Pin; }
 
 static void mark_link_fault(fpga_link_t *link)
 {
@@ -147,6 +147,17 @@ static uint8_t spi_dma_blocking_ready;
  * over from the FPGA's point of view.  Only the deferred path lets this
  * interrupt own CS; command transactions deselect in the caller, exactly as
  * before, so their byte timing is unchanged. */
+static void spi_dma_complete_isr(DMA_HandleTypeDef *hdma);
+static void spi_dma_error_isr(DMA_HandleTypeDef *hdma);
+
+void fpga_link_spi_dma_irq(void)
+{
+  uint32_t flags = DMA1->ISR;
+  DMA1->IFCR = DMA_IFCR_CGIF2;
+  if ((flags & DMA_ISR_TEIF2) != 0u) spi_dma_error_isr(&hdma_spi1_rx);
+  else spi_dma_complete_isr(&hdma_spi1_rx);
+}
+
 static void spi_dma_complete_isr(DMA_HandleTypeDef *hdma)
 {
   BaseType_t woken = pdFALSE;
@@ -399,9 +410,7 @@ static uint16_t pack_header(fpga_link_t *link, uint8_t *tx, uint8_t command,
   }
   memcpy(&tx[pos], mask, sizeof(mask)); pos += sizeof(mask);
   tx[pos++] = (update & UMH_FRAME_FLAG_RGB) != 0u ? 0x0Fu : 0u;
-  /* The digital byte pair stays in the wire frame for protocol compatibility,
-   * but it has no consumer on either side any more: the FPGA ignores it and
-   * PA9, the one pin it used to drive, is the trigger input. */
+  /* Reserved digital bytes retain their wire positions. */
   tx[pos++] = frame != NULL ? frame->digital_mask : 0u;
   tx[pos++] = frame != NULL ? frame->digital_state : 0u;
   put_u16(&tx[pos], extension_length); pos += 2u;
@@ -548,7 +557,7 @@ static int unpack_status(fpga_link_t *link)
   link->status.fifo_depth = get_u16(&link->rx[4]);
   link->status.status_flags = get_u16(&link->rx[6]);
   link->status.fpga_time = get_u32(&link->rx[8]);
-  link->status.accepted_sequence = get_u32(&link->rx[12]);
+  link->status.accepted_sequence = get_u16(&link->rx[12]);
   if (link->status.protocol_version != FPGA_PROTOCOL_VERSION) {
     link->running = 0u;
     link->levels_valid = 0u;
@@ -575,13 +584,9 @@ static int unpack_status(fpga_link_t *link)
  * committed once the transfer is known to have completed. */
 static int link_complete_deferred(fpga_link_t *link)
 {
-  uint8_t *buf;
   int result;
   if (link->xfer_pending == 0u) return 0;
-  /* Above ~40 kHz the next frame can arrive while the previous one is still on
-   * the wire; exchange_wait() bounds the wait so at most one transaction is ever
-   * in flight and the buffer a transfer reads is never rewritten underneath it. */
-  buf = link->xfer_buf;
+  /* Reap before packing: DMA and the fallback retry share the immutable tx[]. */
   result = exchange_wait(link, 0u);
   link->xfer_pending = 0u;
   if (result != 0) {
@@ -593,10 +598,7 @@ static int link_complete_deferred(fpga_link_t *link)
       exchange_use_polling = 1u;
       system_status_fault(UMH_FAULT_FPGA_SPI_TIMEOUT, 21u, UMH_FAULT_WARNING);
     }
-    /* Same single retry the blocking path has always done: the frame bytes are
-     * still in the buffer it was armed from, so the register path can put the
-     * frame on the wire. */
-    if (buf == NULL || exchange_register(link, buf, link->tx_length) != 0) {
+    if (exchange_register(link, link->tx, link->tx_length) != 0) {
       link->xfer_kind = FPGA_XFER_NONE;
       return -3;
     }
@@ -632,9 +634,11 @@ static int fpga_send_rgb_locked(fpga_link_t *link, const umh_rgb_value_t *rgb)
 }
 static int fpga_status_locked(fpga_link_t *link)
 {
-  uint16_t length = pack_common(link, link->tx, FPGA_CMD_STATUS, NULL);
-  if (length == 0u) return -1;
-  if (exchange(link, length) != 0) return -1;
+  memset(link->tx, 0, sizeof(fpga_status_wire_t));
+  link->tx[0] = FPGA_CMD_STATUS;
+  link->tx[1] = FPGA_PROTOCOL_VERSION;
+  put_u32(&link->tx[2], link->transaction_sequence++);
+  if (exchange(link, sizeof(fpga_status_wire_t)) != 0) return -1;
   return unpack_status(link);
 }
 
@@ -699,7 +703,7 @@ int fpga_link_submit_allow_hold(fpga_link_t *link, const umh_output_frame_t *fra
 
   /* The credit in the reaped status was sampled while the previous frame was
    * still on the wire, so a zero here can be an obsolete "busy" sample and would
-   * reject a frame the FPGA can take.  One fresh 36-byte STATUS transaction
+   * reject a frame the FPGA can take.  One fresh 16-byte STATUS transaction
    * tells the truth; a builder that really is busy still returns -1 and the
    * caller retries. */
   if (link->status.fifo_credit == 0u) {
@@ -710,12 +714,8 @@ int fpga_link_submit_allow_hold(fpga_link_t *link, const umh_output_frame_t *fra
   }
   link->hold_valid = 0u;
   phase_only = phase_only_eligible(link, frame);
-  /* Alternate the frame buffer so an in-flight transfer never reads the buffer
-   * being packed.  Command traffic keeps tx[] and always reaps first; when the
-   * DMA path is latched off the frame is packed into tx[] and sent the old way. */
   can_defer = exchange_use_polling == 0u;
-  link->frame_buf ^= 1u;
-  tx = can_defer && link->frame_buf != 0u ? link->tx_frame : link->tx;
+  tx = link->tx;
   if (phase_only != 0u) {
     phase_only = pack_phase_fused(link, frame, tx);
     if (phase_only != 0u) phase_header_patch(link, frame, tx);
@@ -736,14 +736,12 @@ int fpga_link_submit_allow_hold(fpga_link_t *link, const umh_output_frame_t *fra
   link->tx_length = length;
   if (can_defer != 0u && length > FPGA_SPI_POLL_MAX_BYTES) {
     link->xfer_kind = phase_only != 0u ? FPGA_XFER_PHASE : FPGA_XFER_FULL;
-    link->xfer_buf = tx;
     if (exchange_arm(link, tx, length, 1u) == 0) {
       link->xfer_pending = 1u;
       osMutexRelease(link->mutex);
       return 0;
     }
     link->xfer_kind = FPGA_XFER_NONE;
-    link->xfer_buf = NULL;
     if (exchange_register(link, tx, length) != 0) {
       link->levels_valid = 0u;
       link->hold_valid = 0u;
@@ -921,31 +919,46 @@ int fpga_link_mod_begin(fpga_link_t *link, const uint8_t *phases,
   return 0;
 }
 
+static uint16_t unpack_mod_fill(const uint8_t *rx)
+{
+  /* Early 1K FIFO images put the upper two bits in byte 14[7:6]. */
+  uint16_t high = (uint16_t)((rx[14] | (rx[14] >> 6)) & 3u);
+  return (uint16_t)(rx[1] | (high << 8));
+}
+
 int fpga_link_mod_feed(fpga_link_t *link, const uint8_t *levels, uint16_t count)
 {
   int result;
+  uint16_t fill = 0u;
   if (link == NULL || link->mutex == NULL || count > FPGA_MOD_BLOCK_MAX ||
       (count != 0u && levels == NULL)) return -1;
-  /* The FIFO covers several milliseconds, so waiting a few ticks behind a
-   * lower-priority transaction is harmless; failing would drop levels. */
   if (osMutexAcquire(link->mutex, 5u) != osOK) return -3;
   result = link_complete_deferred(link);
-  if (result != 0) { osMutexRelease(link->mutex); return result; }
-  link->tx[0] = FPGA_CMD_MOD_FEED;
-  link->tx[1] = FPGA_PROTOCOL_VERSION;
-  if (count != 0u) memcpy(&link->tx[2], levels, count);
-  if (exchange(link, (uint16_t)(2u + count)) != 0) result = -2;
-  else if (link->rx[0] != FPGA_PROTOCOL_VERSION) {
-    link->levels_valid = 0u;
-    link->hold_valid = 0u;
-    result = -4;
-  } else {
-    /* The fill is 10 bits wide: byte 1 carries the low eight, the two spare
-     * bits of the status word's last byte carry the top two.  Older images
-     * leave byte 14 zero, so a 256-entry FIFO still decodes identically. */
-    result = link->status.mod_fill =
-        (uint16_t)((uint16_t)link->rx[1] | ((uint16_t)(link->rx[14] & 0x03u) << 8));
+  if (result != 0) goto out;
+
+  if (count < 13u) {
+    /* Padding a short feed would enqueue real samples. Read a full snapshot
+     * first instead. For a short write this bounds its pre-write fill. */
+    result = fpga_status_locked(link);
+    if (result != 0) goto out;
+    fill = unpack_mod_fill(link->rx);
   }
+  if (count != 0u) {
+    link->tx[0] = FPGA_CMD_MOD_FEED;
+    link->tx[1] = FPGA_PROTOCOL_VERSION;
+    memcpy(&link->tx[2], levels, count);
+    if (exchange(link, (uint16_t)(2u + count)) != 0) { result = -2; goto out; }
+    if (link->rx[0] != FPGA_PROTOCOL_VERSION) {
+      link->levels_valid = 0u;
+      link->hold_valid = 0u;
+      result = -4;
+      goto out;
+    }
+    if (count >= 13u) fill = unpack_mod_fill(link->rx);
+  }
+  link->status.mod_fill = (uint8_t)fill;
+  result = (int)fill;
+out:
   osMutexRelease(link->mutex);
   return result;
 }
