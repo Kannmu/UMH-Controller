@@ -43,7 +43,6 @@
 /*#define HAL_CRYP_MODULE_ENABLED   */
 /*#define HAL_DAC_MODULE_ENABLED   */
 /*#define HAL_FDCAN_MODULE_ENABLED   */
-#define HAL_FMAC_MODULE_ENABLED
 /*#define HAL_HRTIM_MODULE_ENABLED   */
 /*#define HAL_IRDA_MODULE_ENABLED   */
 /*#define HAL_IWDG_MODULE_ENABLED   */
@@ -85,7 +84,6 @@
 #define USE_HAL_DAC_REGISTER_CALLBACKS        0U
 #define USE_HAL_EXTI_REGISTER_CALLBACKS       0U
 #define USE_HAL_FDCAN_REGISTER_CALLBACKS      0U
-#define USE_HAL_FMAC_REGISTER_CALLBACKS       0U
 #define USE_HAL_HRTIM_REGISTER_CALLBACKS      0U
 #define USE_HAL_I2C_REGISTER_CALLBACKS        0U
 #define USE_HAL_I2S_REGISTER_CALLBACKS        0U
@@ -260,9 +258,6 @@ The real value may vary depending on the variations in voltage and temperature.*
 #include "stm32g4xx_hal_flash.h"
 #endif /* HAL_FLASH_MODULE_ENABLED */
 
-#ifdef HAL_FMAC_MODULE_ENABLED
-#include "stm32g4xx_hal_fmac.h"
-#endif /* HAL_FMAC_MODULE_ENABLED */
 
 #ifdef HAL_HRTIM_MODULE_ENABLED
 #include "stm32g4xx_hal_hrtim.h"

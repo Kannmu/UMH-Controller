@@ -89,6 +89,9 @@ int carrier_sync_configure(const umh_carrier_sync_config_t *config)
     }
     mode = config->mode;
   }
+  // Reapplying the follower role explicitly rearms a latched loss.
+  if (mode == UMH_CARRIER_SYNC_FOLLOWER && (tracker.flags & UMH_CARRIER_SYNC_LOSS_LATCHED))
+    carrier_tracker_arm(&tracker);
   trim = config->trim;
   __set_PRIMASK(primask);
   return 0;
@@ -117,7 +120,7 @@ static uint32_t snapshot_tracker(umh_carrier_tracker_t *copy)
   return now_us;
 }
 
-uint8_t carrier_sync_motion_phase(uint8_t *phase)
+uint8_t carrier_sync_phase(uint8_t *phase)
 {
   uint8_t role = mode;
   *phase = 0u;

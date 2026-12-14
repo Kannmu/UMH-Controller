@@ -31,7 +31,7 @@ _Static_assert(sizeof(umh_carrier_sync_status_t) == 16u, "carrier status wire si
 uint8_t carrier_sync_mode(void);
 int carrier_sync_configure(const umh_carrier_sync_config_t *config);
 void carrier_sync_get_status(umh_carrier_sync_status_t *status);
-/* Returns zero when the follower must not produce motion frames. */
-uint8_t carrier_sync_motion_phase(uint8_t *phase);
+/* Returns zero when the follower must not emit. */
+uint8_t carrier_sync_phase(uint8_t *phase);
 
 #endif

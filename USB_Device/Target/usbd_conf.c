@@ -25,7 +25,7 @@
 #include "usbd_core.h"
 
 #include "usbd_cdc.h"
-#include "usbd_cdc_audio.h"
+#include "usbd_cdc.h"
 
 /* USER CODE BEGIN Includes */
 
@@ -262,7 +262,6 @@ void HAL_PCD_SuspendCallback(PCD_HandleTypeDef *hpcd)
   }
   /* USER CODE END 2 */
   /* USER CODE BEGIN HAL_PCD_SuspendCallback_PostTreatment */
-  USBD_CDC_AUDIO_Suspend();
 
   /* USER CODE END HAL_PCD_SuspendCallback_PostTreatment */
 }
@@ -294,7 +293,6 @@ void HAL_PCD_ResumeCallback(PCD_HandleTypeDef *hpcd)
 
   USBD_LL_Resume((USBD_HandleTypeDef*)hpcd->pData);
   /* USER CODE BEGIN HAL_PCD_ResumeCallback_PostTreatment */
-  USBD_CDC_AUDIO_Resume();
 
   /* USER CODE END HAL_PCD_ResumeCallback_PostTreatment */
 }
@@ -373,7 +371,6 @@ void HAL_PCD_DisconnectCallback(PCD_HandleTypeDef *hpcd)
 #endif /* USE_HAL_PCD_REGISTER_CALLBACKS */
 {
   /* USER CODE BEGIN HAL_PCD_DisconnectCallback_PreTreatment */
-  USBD_CDC_AUDIO_Suspend();
 
   /* USER CODE END HAL_PCD_DisconnectCallback_PreTreatment */
   USBD_LL_DevDisconnected((USBD_HandleTypeDef*)hpcd->pData);
@@ -452,8 +449,6 @@ USBD_StatusTypeDef USBD_LL_Init(USBD_HandleTypeDef *pdev)
   HAL_PCDEx_PMAConfig((PCD_HandleTypeDef*)pdev->pData , 0x01 , PCD_SNG_BUF, 0x100);
   HAL_PCDEx_PMAConfig((PCD_HandleTypeDef*)pdev->pData , 0x82 , PCD_SNG_BUF, 0x140);
   /* USER CODE END EndPoint_Configuration_CDC */
-  HAL_PCDEx_PMAConfig((PCD_HandleTypeDef*)pdev->pData, UAC_OUT_EP,
-                      PCD_SNG_BUF, UAC_PMA_OUT);
   return USBD_OK;
 }
 

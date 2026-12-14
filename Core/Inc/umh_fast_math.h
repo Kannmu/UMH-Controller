@@ -10,7 +10,7 @@
  * the FPGA takes even that value as a byte.  A 1024-entry table therefore
  * has four times the phase resolution of the wire format, which keeps the
  * complex accumulation error far below one output LSB while avoiding the
- * ~200-cycle newlib sinf()/cosf() calls that dominated the motion engine.
+ * ~200-cycle newlib sinf()/cosf() calls that dominated the spatial renderer.
  *
  * phase_q10 is a signed phase in 1/1024 turn units; negative and
  * out-of-range values wrap exactly like the hardware phase accumulator. */
@@ -18,9 +18,7 @@
 #define UMH_FAST_TRIG_MASK (UMH_FAST_TRIG_SIZE - 1u)
 
 /* const: the table is never written, so it lives in flash .rodata and costs no
- * SRAM1 (the 96 KiB SRAM1 bank is the scarce resource on this board).  Every
- * read path is the renderer's cold per-channel phase term; the hot
- * single-point synthesis does not touch the table at all. */
+ * SRAM1 (the 96 KiB SRAM1 bank is the scarce resource on this board). */
 extern const int16_t umh_fast_sin_table[UMH_FAST_TRIG_SIZE];
 
 static inline float umh_fast_sin_q10(int32_t phase_q10)

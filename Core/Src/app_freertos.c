@@ -1,2305 +1,534 @@
-/* v7 application tasks and static runtime objects. */
+#include "engine.h"
+#include "us_calibration.h"
+#include "fpga_link.h"
+#include "i2c_bus.h"
+#include "main.h"
 #include "FreeRTOS.h"
 #include "task.h"
-#include "main.h"
-#include "cmsis_os.h"
-#include "usb_device.h"
-#include "usbd_cdc_if.h"
-#include "device_profile.h"
-#include "umh_protocol.h"
-#include "spatiotemporal_block.h"
-#include "block_parser.h"
-#include "frame_ring.h"
-#include "spatial_renderer.h"
-#include "playback_plan.h"
-#include "fpga_link.h"
-#include "flash_nor.h"
-#include "eeprom_profile.h"
-#include "oled_ssd1315.h"
-#include "input_events.h"
-#include "system_status.h"
-#include "carrier_sync.h"
-#include "task_stats.h"
-#include "device_gui.h"
-#include "us_calibration.h"
-#include "demo_engine.h"
-#include "motion_engine.h"
-#include "aperture_mod.h"
-#include "hologram_engine.h"
-#include "usb_audio.h"
-#include "usb_audio_dsp.h"
-#include "spi.h"
-#include "i2c.h"
-#include "i2c_bus.h"
-#include "umh_utils.h"
-#include <stdint.h>
+#include <stdatomic.h>
 #include <string.h>
-#include <math.h>
 
-osThreadId_t umh_protocol_task_handle;
-umh_rx_ring_t umh_usb_rx_ring;
+arena_t arena;
+uint8_t mode;
+static TaskHandle_t rt, comms, ops;
+static atomic_bool halt, local_cal, abort_cal;
+static atomic_uint faults;
+static uint32_t missed, generation;
+static uint16_t cpu;
+static sense_t sensing;
+static uint32_t first_sample;
 
-static umh_device_profile_t device_profile;
-/* CPU-only render data in the zero-wait CCM block: the frame ring is walked by
- * every producer and by the render task, and the renderer's geometry and
- * calibration tables are touched per channel per frame.  Neither is ever a DMA
- * source or destination on this part, and both are fully memset by their init
- * function, so the NOLOAD section needs no reset-time copy. */
-static umh_spatial_renderer_t renderer
-    __attribute__((section(".ccmram"), aligned(4)));
-static umh_frame_ring_t frame_ring
-    __attribute__((section(".ccmram"), aligned(4)));
-static umh_block_parser_t block_parser;
-static umh_playback_plan_t playback_plan;
-static umh_aperture_mod_t aperture_mod;
-static usb_audio_dsp_t usb_audio_dsp;
-static volatile uint8_t usb_audio_owns, usb_audio_inhibited;
-static uint32_t usb_audio_epoch, usb_audio_blocked_epoch, usb_audio_sequence;
-/* UAC envelope feed accumulator.  Feeding aperture_mod 20 samples every
- * millisecond put a 1 kHz component on the common level; the microphone
- * comparison showed the UAC-specific 1.2..1.3 kHz sideband (1 kHz + 261.6 Hz)
- * that the CDC path (256-sample frames at 78 Hz) does not have.  Accumulate
- * to 32 samples so the host feed rate is ~625 Hz instead of 1 kHz. */
-static uint8_t usb_audio_env_block[256];
-#define UAC_SERVICE_BLOCK 48u
-static uint16_t usb_audio_env_count;
-static umh_motion_engine_t motion_engine;
-static umh_hologram_engine_t hologram_engine;
-static fpga_link_t fpga_link;
-static eeprom_profile_t eeprom_profile;
-static oled_ssd1315_t oled;
-static umh_protocol_parser_t protocol_parser;
-static device_gui_t device_gui;
-static umh_calibration_result_t calibration_result;
-static umh_cal_self_test_result_t calibration_self_test_result;
-static osThreadId_t calibration_task_handle;
-static volatile uint8_t calibration_raw_mode;
-static volatile uint8_t calibration_probe_mode;
-static volatile uint8_t calibration_selftest_mode;
-static uint8_t calibration_raw_level;
-static uint16_t calibration_raw_gate_start;
-static uint8_t calibration_raw_gate_width;
-static uint16_t calibration_raw_burst_us;
-static uint16_t calibration_raw_patterns;
-/* CAL_PROBE bench request (see us_calibration_probe()).  Filled by the
- * protocol task, consumed by the calibration task. */
-typedef struct __attribute__((packed)) {
-  uint8_t gate_count;
-  uint8_t gate_width;
-  uint16_t gate_start;
-  uint16_t gate_step;
-  uint16_t burst_us;
-  uint16_t settle_us;
-  uint8_t repeats;
-  uint8_t flags;
-  uint8_t reserved[4];
-  uint8_t phase[UMH_DEVICE_CHANNEL_COUNT];
-  uint8_t level[UMH_DEVICE_CHANNEL_COUNT];
-} umh_cal_probe_request_t;
-_Static_assert(sizeof(umh_cal_probe_request_t) == 184u, "cal probe request size");
-static umh_cal_probe_request_t calibration_probe_request;
-static uint32_t calibration_probe_tid;
+static cal_status_t cal;
+static profile_t profile;
+static trims_t requested;
+static unsigned job;
+static atomic_bool completed;
+static bool loaded, job_ok;
+static uint32_t last_heartbeat;
 
-/* CCM accounting includes the USB audio lookahead window. */
-#define USB_AUDIO_CCM_RESIDENT_BYTES 384u
-_Static_assert(sizeof(umh_frame_ring_t) + sizeof(umh_spatial_renderer_t) +
-               USB_AUDIO_CCM_RESIDENT_BYTES <= 16384u,
-               "CCM: frame ring + renderer + audio lookahead must fit 16 KiB");
-
-/* --------------------------------------------------------------------------
- * Bench mailbox.
- *
- * The ST-Link/OpenOCD bench session cannot use USB CDC on every setup.  These
- * words are deliberately plain globals so a debugger can write a command and
- * poll the status/side effects while the calibration task services it.
- * They have no effect in production until a debugger writes umh_bench_cmd.
- * -------------------------------------------------------------------------- */
-enum {
-  UMH_BENCH_CMD_NONE = 0u,
-  UMH_BENCH_CMD_SELFTEST = 1u,
-  UMH_BENCH_CMD_CALIBRATE = 2u,
-  UMH_BENCH_CMD_MEASURE_H = 3u,
-  UMH_BENCH_CMD_APPLY_PHASE = 4u,
-  UMH_BENCH_CMD_COMMIT = 5u,
-  UMH_BENCH_CMD_START_DEMO = 6u,
-  UMH_BENCH_CMD_PATTERN = 9u
-};
-volatile uint32_t umh_bench_cmd;
-volatile uint32_t umh_bench_status;   /* 0 idle, 1 busy, 2 done, 3 error */
-volatile uint32_t umh_bench_result;   /* last command return code        */
-volatile uint32_t umh_bench_arg[16];
-volatile uint8_t  umh_bench_phase[UMH_DEVICE_CHANNEL_COUNT];
-volatile uint8_t  umh_bench_level[UMH_DEVICE_CHANNEL_COUNT];
-volatile float    umh_bench_frame_i[UMH_DEVICE_MIC_COUNT];
-volatile float    umh_bench_frame_q[UMH_DEVICE_MIC_COUNT];
-
-static eeprom_profile_record_t eeprom_pending;
-static uint8_t eeprom_pending_valid;
-typedef struct __attribute__((packed)) {
-  uint8_t phase[UMH_DEVICE_CHANNEL_COUNT];
-  uint8_t progress;
-  uint8_t good_mics;
-  uint8_t fault;
-  uint8_t quality_flags;
-  uint8_t reserved;
-  uint8_t used_gate_count;
-  uint8_t used_gate_width;
-  uint16_t used_gate_start;
-  uint16_t block_count;
-  float rms_before_deg;
-  float rms_after_deg;
-  float mic_consistency_deg;
-  float residual;
-  float distance_m;
-  float tilt_x_deg;
-  float tilt_y_deg;
-  float echo_ratio;
-  float mic_ratio;
-  float verify_gain_db;
-  /* v2 extension (axial table-echo calibration), appended after the legacy
-   * 135-byte prefix so older hosts can still parse the first part. */
-  float correction_rms_deg;
-  float amp_p10;
-  float amp_p90;
-  uint16_t pairs_used;
-  uint8_t channels_covered;
-  uint8_t dead_count;
-  uint8_t verify_wins;
-  uint8_t verify_sets;
-  uint8_t committed;          /* 1 = written to EEPROM and applied */
-  uint8_t method;             /* 2 = axial table echo */
-  uint8_t amplitude[UMH_DEVICE_CHANNEL_COUNT];
-  uint8_t coverage[UMH_DEVICE_CHANNEL_COUNT];
-} umh_cal_result_wire_t;
-
-_Static_assert(sizeof(umh_cal_result_wire_t) == 135u + 20u + 2u * UMH_DEVICE_CHANNEL_COUNT,
-               "cal result wire size");
-static uint8_t calibration_committed;
-
-typedef struct __attribute__((packed)) {
-  uint8_t valid;
-  uint8_t pass;
-  uint8_t good_mics;
-  uint8_t fault;
-  uint16_t channels_measured;
-  uint16_t used_gate_start;
-  uint8_t used_level;
-  uint8_t used_gate_width;
-  uint8_t reserved[2];
-  int16_t focus_gain_db_x10;
-  uint16_t coherence_x1000;
-  int16_t predicted_gain_db_x10;
-  int16_t actual_vs_predicted_db_x10;
-  int16_t per_mic_gain_db_x10[UMH_DEVICE_MIC_COUNT];
-  uint16_t per_mic_coherence_x1000[UMH_DEVICE_MIC_COUNT];
-} umh_cal_self_test_wire_t;
-
-_Static_assert(sizeof(umh_cal_self_test_wire_t) == 36u, "cal self-test wire size");
-
-static uint8_t calibration_dump_buffer[512];
-static uint8_t block_stream_active;
-static uint32_t block_stream_expected_sequence;
-static volatile uint8_t demo_building;
-static TaskHandle_t render_task_handle;
-static TaskHandle_t ui_task_handle;
-static volatile uint8_t render_waiting_for_work;
-
-static void render_wake(void)
-{
-  if (render_waiting_for_work != 0u && render_task_handle != NULL)
-    (void)xTaskNotifyGive(render_task_handle);
-}
-
-static TIM_HandleTypeDef render_timer;
-static volatile uint8_t render_timer_ready;
-
-static umh_fault_code_t fault_code_for_status(umh_status_t status, uint8_t message_type)
-{
-  if (status == UMH_STATUS_IO) {
-    if (message_type == UMH_MSG_EEPROM_COMMIT || message_type == UMH_MSG_EEPROM_WRITE)
-      return UMH_FAULT_EEPROM_IO;
-    if ((message_type >= UMH_MSG_FLASH_LIST && message_type <= UMH_MSG_FLASH_DELETE) ||
-        (message_type >= UMH_MSG_LIB_BEGIN && message_type <= UMH_MSG_LIB_STOP))
-      return UMH_FAULT_FLASH_IO;
-    return UMH_FAULT_FPGA_OUTPUT;
-  }
-  if (message_type == UMH_MSG_SET_PLAN || message_type == UMH_MSG_START_PLAN ||
-      message_type == UMH_MSG_STOP_PLAN || message_type == UMH_MSG_CLEAR_PLAN)
-    return UMH_FAULT_PLAN_START;
-  if (message_type == UMH_MSG_BLOCK_BEGIN || message_type == UMH_MSG_BLOCK_DATA ||
-      message_type == UMH_MSG_BLOCK_END || message_type == UMH_MSG_BLOCK_CANCEL)
-    return UMH_FAULT_BLOCK_PARSE;
-  return UMH_FAULT_PROTOCOL_NACK;
-}
-
-/* Scheduled priorities.  Numeric FreeRTOS priorities are only compared with
- * each other, so the table is compact instead of the 8-level CMSIS spacing.
- * input and cal stay equal, as do ui and disp.  The highest value is below the
- * 32 levels that a port optimised selection could address; the kernel keeps
- * configMAX_PRIORITIES at 56 because the CMSIS-RTOS2 wrapper requires it and
- * selects with the ready mask in tasks.c. */
-enum {
-  UMH_PRIO_IDLE = 0,
-  UMH_PRIO_HEALTH = 4,
-  UMH_PRIO_UI = 8,
-  UMH_PRIO_INPUT = 12,
-  UMH_PRIO_PROTOCOL = 20,
-  UMH_PRIO_RENDER = 24
-};
-
-static StaticTask_t protocol_task_cb, render_task_cb, ui_task_cb, health_task_cb;
-static StaticTask_t input_task_cb, display_task_cb;
-static StackType_t input_task_stack[128];
-static const osThreadAttr_t input_task_attributes = {
-  .name = "input", .cb_mem = &input_task_cb, .cb_size = sizeof(input_task_cb),
-  .stack_mem = input_task_stack, .stack_size = sizeof(input_task_stack),
-  .priority = (osPriority_t)UMH_PRIO_INPUT
-};
-/* Task stacks.
- *
- * The compiler emits one -fstack-usage frame per function and a call-graph
- * file, so the worst-case chain of every task entry point is known exactly.
- * Each grant below is that chain plus headroom for the 8-word Cortex-M4
- * exception frame, the ISRs that can pre-empt the task and FreeRTOS
- * bookkeeping, and was then checked against the measured stack watermark
- * (minimum free across the bench loads, bytes) instead of a round kilobyte.
- *
- *   task       worst chain   grant   free at worst case
- *   render          1176 B   2560    1448 B   frame-critical, kept generous
- *   protocol        1240 B   2560     896 B   worst chain is the EEPROM/I2C
- *                                            bring-up in application_init
- *   ui               n/a     2048    2684 B   GUI callbacks arrive through
- *                                            device_gui function pointers, which
- *                                            static analysis cannot follow; the
- *                                            measured use is 388 B and the
- *                                            device_gui_render frame is 128 B
- *   input            132 B    512     356 B
- *   health           124 B    512     220 B
- *   cal             3708 B   5120    4936 B   (deepest chain in the image)
- */
-static StackType_t protocol_task_stack[640], render_task_stack[640], ui_task_stack[512], health_task_stack[128];
-static const osThreadAttr_t protocol_task_attributes = {
-  .name = "protocol", .cb_mem = &protocol_task_cb, .cb_size = sizeof(protocol_task_cb),
-  .stack_mem = protocol_task_stack, .stack_size = sizeof(protocol_task_stack),
-  .priority = (osPriority_t)UMH_PRIO_PROTOCOL
-};
-static const osThreadAttr_t render_task_attributes = {
-  .name = "render", .cb_mem = &render_task_cb, .cb_size = sizeof(render_task_cb),
-  .stack_mem = render_task_stack, .stack_size = sizeof(render_task_stack),
-  /* Focused-AM needs a deterministic 50 us service cadence.  Keep the render
-   * task above the USB protocol task; ring/queue decoupling means the
-   * protocol task can still drain USB bursts when render sleeps. */
-  .priority = (osPriority_t)UMH_PRIO_RENDER
-};
-static const osThreadAttr_t ui_task_attributes = {
-  .name = "ui", .cb_mem = &ui_task_cb, .cb_size = sizeof(ui_task_cb),
-  .stack_mem = ui_task_stack, .stack_size = sizeof(ui_task_stack),
-  .priority = (osPriority_t)UMH_PRIO_UI
-};
-/* The panel task is deliberately at the same priority as the UI: it only has to
- * keep the 30 ms refresh cadence, and a display fault must never outrank input
- * handling.  Its stack is the GUI render chain (104 B) plus the HAL I2C call;
- * 1024 B still leaves 764 B free at the measured watermark. */
-static StackType_t display_task_stack[256];
-static const osThreadAttr_t display_task_attributes = {
-  .name = "disp", .cb_mem = &display_task_cb, .cb_size = sizeof(display_task_cb),
-  .stack_mem = display_task_stack, .stack_size = sizeof(display_task_stack),
-  .priority = (osPriority_t)UMH_PRIO_UI
-};
-static StaticTask_t calibration_task_cb;
-/* Deepest chain in the image: 3708 B measured from -fstack-usage plus the
- * call-graph file (calibration_task -> bench_service ->
- * calibration_selftest_session -> us_calibration_self_test ->
- * cal_self_test_eval -> cal_measure_frame_diff -> ... -> mic_command), plus the
- * 8-word Cortex-M4 exception frame and room for a nested USB/SPI ISR frame.
- * The v4 high-water figure of 4680 B that the old 4 KiB stack overflowed on
- * belonged to a code base that allocated a whole spatial_renderer_t inside
- * cal_self_test_eval; that frame is 1880 B now.  5120 B leaves ~1.3 KiB of
- * margin over the measured worst case and 1 KiB less than the old grant. */
-static StackType_t calibration_task_stack[1280];
-static const osThreadAttr_t calibration_task_attributes = {
-  .name = "cal", .cb_mem = &calibration_task_cb, .cb_size = sizeof(calibration_task_cb),
-  .stack_mem = calibration_task_stack, .stack_size = sizeof(calibration_task_stack),
-  .priority = (osPriority_t)UMH_PRIO_INPUT
-};
-static const osThreadAttr_t health_task_attributes = {
-  .name = "health", .cb_mem = &health_task_cb, .cb_size = sizeof(health_task_cb),
-  .stack_mem = health_task_stack, .stack_size = sizeof(health_task_stack),
-  .priority = (osPriority_t)UMH_PRIO_HEALTH
-};
-
-static void send_response(const umh_protocol_frame_t *request, uint8_t type,
-                          const void *payload, uint16_t length);
-static void discard_block_stream(void);
-static void application_init(void);
-static void usb_audio_cancel(void);
-static void abort_aperture_output(void);
-static int gui_demo(void *context);
-
-/* Use unified serialization helper from umh_utils.h */
-#define read_u32(p) umh_read_u32_le(p)
-
-static void apply_calibration_from_eeprom(void)
-{
-  umh_channel_calibration_t calibration[UMH_DEVICE_CHANNEL_COUNT];
-  const eeprom_profile_record_t *record = eeprom_profile_current(&eeprom_profile);
-  uint16_t i;
-  uint16_t enabled_count = 0u;
-  if (record == NULL) return;
-  for (i = 0u; i < UMH_DEVICE_CHANNEL_COUNT; ++i) {
-    calibration[i].phase = (uint8_t)(record->phase[i] >> 8);
-    calibration[i].gain = record->gain[i];
-    calibration[i].enabled = (uint8_t)((record->enabled[i / 8u] >> (i % 8u)) & 1u);
-    if (calibration[i].enabled != 0u) ++enabled_count;
-  }
-  if (enabled_count == 0u) {
-    for (i = 0u; i < UMH_DEVICE_CHANNEL_COUNT; ++i) calibration[i].enabled = 1u;
-  }
-  spatial_renderer_set_calibration(&renderer, calibration, UMH_DEVICE_CHANNEL_COUNT);
-  spatial_renderer_set_rgb_calibration(&renderer, record->rgb_gain);
-  device_profile_set_calibration_generation(&device_profile, record->version,
-                                            record->generation);
-  if (record->cal_meta_valid != 0u) {
-    umh_system_status_t *s = system_status_get();
-    s->cal_rms_deg_x10 = record->cal_rms_deg_x10;
-    s->cal_tilt_x_x10 = record->cal_tilt_x_x10;
-    s->cal_tilt_y_x10 = record->cal_tilt_y_x10;
-    s->cal_state = DEVICE_GUI_CAL_OK;
-    s->cal_last_ms = HAL_GetTick();
-  }
-  system_status_set(UMH_SYSTEM_CALIBRATION_VALID);
-}
-
-static int gui_calibration(void *context)
-{
-  (void)context;
-  if (calibration_task_handle == NULL) return -1;
-  if (aperture_mod_owns_output(&aperture_mod) != 0u) abort_aperture_output();
-  if (motion_engine_owns_output(&motion_engine) != 0u) motion_engine_abort(&motion_engine, &fpga_link);
-  device_gui_calibration_begin(&device_gui);
-  (void)xTaskNotifyGive((TaskHandle_t)calibration_task_handle);
-  return 0;
-}
-
-static int gui_selftest(void *context)
-{
-  (void)context;
-  if (calibration_task_handle == NULL) return -1;
-  if (aperture_mod_owns_output(&aperture_mod) != 0u) abort_aperture_output();
-  if (motion_engine_owns_output(&motion_engine) != 0u) motion_engine_abort(&motion_engine, &fpga_link);
-  device_gui_calibration_begin(&device_gui);
-  calibration_selftest_mode = 1u;
-  calibration_raw_mode = 0u;
-  (void)xTaskNotifyGive((TaskHandle_t)calibration_task_handle);
-  return 0;
-}
-
-static void calibration_progress(uint8_t state, uint8_t progress, void *context)
-{
-  (void)context;
-  device_gui_calibration_state(&device_gui, state, progress);
-  calibration_result.progress = progress;   /* live progress for CAL_RESULT polling */
-  system_status_get()->cal_state = state;
-  system_status_get()->cal_last_ms = HAL_GetTick();
-}
-
-static void calibration_fail(umh_fault_code_t code, uint32_t argument)
-{
-  calibration_progress(DEVICE_GUI_CAL_FAIL, 100u, NULL);
-  system_status_fault(code, argument, UMH_FAULT_WARNING);
-}
-
-static int calibration_raw_tx(uint32_t first_pattern, const uint8_t *data,
-                              uint16_t length, void *context)
-{
-  uint8_t *encoded;
-  uint16_t encoded_length;
-  (void)context;
-  encoded = umh_usb_tx_acquire();
-  if (encoded == NULL) return -1;
-  encoded_length = umh_protocol_encode(UMH_MSG_CAL_RAW, UMH_FLAG_RESPONSE,
-                                       0x00524157u, first_pattern,
-                                       data, length, encoded, UMH_USB_TX_SLOT_SIZE);
-  if (encoded_length == 0u || umh_usb_tx_commit(encoded, encoded_length) == 0u) return -1;
-  umh_usb_tx_service();
-  return 0;
-}
-
-static void calibration_raw_session(void)
-{
+// Each producer owns the pointees until the consumer returns the ticket.
+typedef struct {
+  const packet_t *req;
+  packet_t *out;
   int rc;
-  uint32_t saved_cr1;
-  if (aperture_mod_owns_output(&aperture_mod) != 0u) abort_aperture_output();
-  if (motion_engine_owns_output(&motion_engine) != 0u) motion_engine_abort(&motion_engine, &fpga_link);
-  device_gui_calibration_begin(&device_gui);
-  playback_plan_stop(&playback_plan);
-  (void)fpga_link_safe_stop(&fpga_link);
-  discard_block_stream();
-  demo_building = 1u;
-  calibration_progress(DEVICE_GUI_CAL_WAIT, 0u, NULL);
-  osDelay(1000u);
-  saved_cr1 = fpga_link_calibration_link_begin(&fpga_link);
-  rc = us_calibration_capture_raw(&fpga_link, calibration_raw_level,
-                                  calibration_raw_gate_start,
-                                  calibration_raw_gate_width,
-                                  calibration_raw_burst_us,
-                                  calibration_raw_patterns,
-                                  calibration_raw_tx, NULL);
-  fpga_link_calibration_link_end(&fpga_link, saved_cr1);
-  if (rc != 0) {
-    calibration_fail(rc == -2 ? UMH_FAULT_CAL_MIC_SILENT : UMH_FAULT_CAL_SOLVER,
-                     (uint32_t)(-rc));
-  } else {
-    calibration_progress(DEVICE_GUI_CAL_OK, 100u, NULL);
-  }
-  (void)fpga_link_safe_stop(&fpga_link);
-  demo_building = 0u;
-}
-
-/* One CAL_PROBE request.  The FPGA output is taken over exactly like the
- * other calibration sessions, but without the OLED calibration screen or
- * the 1 s pre-roll, so a host can sweep all channels quickly. */
-static void calibration_probe_session(void)
-{
+} command_t;
+static _Atomic(command_t *) command;
+typedef struct {
+  const field_t *field;
+  const sense_t *sense;
+  uint32_t burst;
   int rc;
-  uint32_t saved_cr1;
-  uint32_t scratch_bytes = 0u;
-  uint16_t saturated = 0u;
-  uint16_t length;
-  uint8_t *encoded;
-  uint16_t encoded_length;
-  float *out = us_calibration_scratch(&scratch_bytes);
-  const umh_cal_probe_request_t *rq = &calibration_probe_request;
-  if (aperture_mod_owns_output(&aperture_mod) != 0u) abort_aperture_output();
-  if (motion_engine_owns_output(&motion_engine) != 0u) motion_engine_abort(&motion_engine, &fpga_link);
-  playback_plan_stop(&playback_plan);
-  (void)fpga_link_safe_stop(&fpga_link);
-  discard_block_stream();
-  demo_building = 1u;
-  saved_cr1 = fpga_link_calibration_link_begin(&fpga_link);
-  rc = us_calibration_probe(&fpga_link, rq->phase, rq->level, rq->gate_count,
-                            rq->gate_start, rq->gate_step, rq->gate_width,
-                            rq->burst_us, rq->settle_us, rq->repeats, rq->flags,
-                            out, &saturated);
-  fpga_link_calibration_link_end(&fpga_link, saved_cr1);
-  (void)fpga_link_safe_stop(&fpga_link);
-  demo_building = 0u;
-  length = (rc == 0) ? (uint16_t)((uint32_t)rq->gate_count * 8u * sizeof(float)) : 0u;
-  if ((uint32_t)length > scratch_bytes || length > UMH_PROTOCOL_MAX_PAYLOAD) length = 0u;
-  encoded = umh_usb_tx_acquire();
-  if (encoded == NULL) return;
-  /* stream_sequence = saturated blocks << 16 | (uint16)rc. */
-  encoded_length = umh_protocol_encode(UMH_MSG_CAL_PROBE,
-                                       (uint8_t)(UMH_FLAG_RESPONSE | (rc != 0 ? UMH_FLAG_ERROR : 0u)),
-                                       calibration_probe_tid,
-                                       ((uint32_t)saturated << 16) | ((uint32_t)rc & 0xFFFFu),
-                                       (const uint8_t *)out, length, encoded, UMH_USB_TX_SLOT_SIZE);
-  if (encoded_length != 0u) (void)umh_usb_tx_commit(encoded, encoded_length);
-  umh_usb_tx_service();
-}
+} probe_t;
+static _Atomic(probe_t *) probe;
+static uint32_t probe_end;
+static bool probing;
 
-static void calibration_selftest_session(void)
+void fault(uint32_t bits)
 {
-  int rc;
-  uint32_t saved_cr1;
-  const eeprom_profile_record_t *record = eeprom_profile_current(&eeprom_profile);
-  uint8_t level = (record != NULL && record->cal_level != 0u) ? (uint8_t)record->cal_level : 8u;
-  uint16_t gate_start = 0u;
-  uint8_t gate_width = 0u;
-  if (record != NULL && record->cal_meta_valid != 0u) {
-    /* Re-use the same steady-state gate that produced the stored record.  The
-     * acoustic self-test must measure the real calibrated array, not a
-     * different operating point chosen by the transient detector. */
-    memcpy(&gate_start, &record->cal_reserved[2], sizeof(gate_start));
-    gate_width = record->cal_reserved[4];
-  }
-  if (aperture_mod_owns_output(&aperture_mod) != 0u) abort_aperture_output();
-  if (motion_engine_owns_output(&motion_engine) != 0u) motion_engine_abort(&motion_engine, &fpga_link);
-  device_gui_calibration_begin(&device_gui);
-  playback_plan_stop(&playback_plan);
-  (void)fpga_link_safe_stop(&fpga_link);
-  discard_block_stream();
-  demo_building = 1u;
-  calibration_progress(DEVICE_GUI_CAL_WAIT, 0u, NULL);
-  osDelay(300u);
-  saved_cr1 = fpga_link_calibration_link_begin(&fpga_link);
-  rc = us_calibration_self_test(&fpga_link, device_profile_get(), renderer.calibration,
-                                level, gate_start, gate_width, 0u,
-                                calibration_progress, NULL,
-                                &calibration_self_test_result);
-  fpga_link_calibration_link_end(&fpga_link, saved_cr1);
-  if (rc == 0) {
-    umh_system_status_t *st = system_status_get();
-    float coh = calibration_self_test_result.coherence * 1000.0f;
-    st->self_test_valid = 1u;
-    st->self_test_pass = calibration_self_test_result.pass;
-    st->self_test_good_mics = calibration_self_test_result.good_mics;
-    st->self_test_gain_x10 = (int16_t)lroundf(calibration_self_test_result.focus_gain_db * 10.0f);
-    if (coh > 65535.0f) coh = 65535.0f;
-    if (coh < 0.0f) coh = 0.0f;
-    st->self_test_coherence_x1000 = (uint16_t)lroundf(coh);
-    if (calibration_self_test_result.pass != 0u)
-      calibration_progress(DEVICE_GUI_CAL_OK, 100u, NULL);
+  atomic_fetch_or(&faults, bits);
+}
+void missed_frames(uint32_t n)
+{
+  missed += n;
+  fault(FAULT_TIMING);
+}
+void publish_load(unsigned load)
+{
+  cpu = load;
+}
+void wake_comms(void)
+{
+  xTaskNotifyGive(comms);
+}
+void wake_comms_isr(void)
+{
+  BaseType_t w = pdFALSE;
+  vTaskNotifyGiveFromISR(comms, &w);
+  portYIELD_FROM_ISR(w);
+}
+void emergency(void)
+{
+  halt = true;
+  xTaskNotifyGive(rt);
+}
+void request_calibration(void)
+{
+  local_cal = true;
+  xTaskNotifyGive(rt);
+}
+bool cancelled(void)
+{
+  return abort_cal;
+}
+void status_snapshot(status_t *s)
+{
+  uint8_t phase;
+  taskENTER_CRITICAL();
+  *s = (status_t){TIM2->CNT,
+                  faults,
+                  generation,
+                  missed,
+                  link_status.fill,
+                  cpu,
+                  mode,
+                  link_status.flags,
+                  link_status.ready,
+                  sensing.width ? sensing.flags | 0x80 : 0,
+                  carrier_sync_mode(),
+                  carrier_sync_phase(&phase),
+                  cal.state,
+                  cal.progress};
+  taskEXIT_CRITICAL();
+}
+int route(const packet_t *req, packet_t *reply)
+{
+  command_t ticket = {req, reply, 0};
+  command = &ticket;
+  xTaskNotifyGive(rt);
+  while (command)
+    ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+  return ticket.rc;
+}
+int measure(const field_t *f, const sense_t *s, uint32_t burst_us)
+{
+  if (abort_cal)
+    return -1;
+  probe_t ticket = {f, s, burst_us, 0};
+  probe = &ticket;
+  xTaskNotifyGive(rt);
+  // Consume the completion even if the higher-priority owner has already replied.
+  ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+  return ticket.rc;
+}
+static void sys_ops(void *arg)
+{
+  (void)arg;
+  for (;;) {
+    ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+    if (job == CAL_START) {
+      us_calibration_run(&profile, &cal);
+      job_ok = cal.state == US_CAL_OK;
+    } else if (job == CAL_COMMIT)
+      job_ok = profile_commit(&profile, &requested);
     else
-      calibration_fail(UMH_FAULT_CAL_QUALITY, 4u);
-  } else {
-    calibration_fail((umh_fault_code_t)calibration_self_test_result.fault, (uint32_t)(-rc));
-  }
-  (void)fpga_link_safe_stop(&fpga_link);
-  demo_building = 0u;
-}
-
-static void calibration_session(void)
-{
-  int rc;
-  uint16_t i;
-  const umh_device_profile_t *profile = device_profile_get();
-  uint32_t saved_cr1;
-  if (aperture_mod_owns_output(&aperture_mod) != 0u) abort_aperture_output();
-  if (motion_engine_owns_output(&motion_engine) != 0u) motion_engine_abort(&motion_engine, &fpga_link);
-  device_gui_calibration_begin(&device_gui);
-  playback_plan_stop(&playback_plan);
-  (void)fpga_link_safe_stop(&fpga_link);
-  discard_block_stream();
-  demo_building = 1u;
-  calibration_committed = 0u;
-  calibration_progress(DEVICE_GUI_CAL_WAIT, 0u, NULL);
-  osDelay(1000u);
-  saved_cr1 = fpga_link_calibration_link_begin(&fpga_link);
-  rc = us_calibration_run(&fpga_link, profile, calibration_progress, NULL,
-                          &calibration_result);
-  fpga_link_calibration_link_end(&fpga_link, saved_cr1);
-  if (rc == 0) {
-    /* us_calibration_run() only returns 0 after the candidate beat (or
-     * matched) zero correction in a real production-renderer focus test on
-     * the table echo, so it replaces the stored phase map.  Gain and RGB are
-     * kept; channels without a measurable echo are disabled. */
-    eeprom_profile_record_t record = eeprom_profile.record;
-    record.version = EEPROM_PROFILE_VERSION;
-    memset(record.enabled, 0, sizeof(record.enabled));
-    for (i = 0u; i < UMH_DEVICE_CHANNEL_COUNT; ++i) {
-      record.phase[i] = (uint16_t)((uint16_t)calibration_result.phase_byte[i] << 8);
-      if (calibration_result.coverage[i] != 0xFFu)
-        record.enabled[i / 8u] |= (uint8_t)(1u << (i % 8u));
-    }
-    record.cal_meta_valid = 1u;
-    {
-      float rms10 = calibration_result.fit_rms_deg * 10.0f + 0.5f;
-      if (rms10 > 255.0f) rms10 = 255.0f;
-      record.cal_rms_deg_x10 = (uint8_t)rms10;
-    }
-    {
-      float gx10 = calibration_result.verify_gain_db * 10.0f;
-      float cx10 = calibration_result.correction_rms_deg * 10.0f;
-      if (gx10 > 127.0f) gx10 = 127.0f;
-      if (gx10 < -128.0f) gx10 = -128.0f;
-      if (cx10 > 127.0f) cx10 = 127.0f;
-      if (cx10 < -128.0f) cx10 = -128.0f;
-      record.cal_tilt_x_x10 = (int8_t)lroundf(gx10);
-      record.cal_tilt_y_x10 = (int8_t)lroundf(cx10);
-    }
-    record.cal_carrier_hz10 = (uint16_t)(device_profile.carrier_hz / 10u);
-    record.cal_level = calibration_result.level_used;
-    record.cal_time_ms = (uint32_t)(system_time_us() / 1000u);
-    memset(record.cal_reserved, 0, sizeof(record.cal_reserved));
-    {
-      /* [0..1] cone pairs, [2..4] steady near-field gate for SELFTEST
-       * (legacy 500 us / 400 us), [5] level, [6] method 2 = table echo,
-       * [7] verify wins, [8..9] table distance 0.1 mm, [10] dead channels,
-       * [11] echo-plan gate start. */
-      uint16_t pairs = calibration_result.pairs_used;
-      uint16_t self_gate = 20u;
-      uint16_t table10 = (uint16_t)lroundf(calibration_result.table_mm * 10.0f);
-      memcpy(&record.cal_reserved[0], &pairs, sizeof(pairs));
-      memcpy(&record.cal_reserved[2], &self_gate, sizeof(self_gate));
-      record.cal_reserved[4] = 16u;
-      record.cal_reserved[5] = calibration_result.level_used;
-      record.cal_reserved[6] = calibration_result.geom_hypothesis;
-      record.cal_reserved[7] = calibration_result.sign_hypothesis;
-      memcpy(&record.cal_reserved[8], &table10, sizeof(table10));
-      record.cal_reserved[10] = calibration_result.dead_count;
-      record.cal_reserved[11] = (uint8_t)calibration_result.used_gate_start;
-      record.reserved[0] = calibration_result.used_gate_count;
-      record.reserved[1] = 0u;
-      record.reserved[2] = 0u;
-    }
-    if (eeprom_profile_commit(&eeprom_profile, &record) != 0) {
-      calibration_fail(UMH_FAULT_EEPROM_IO, 3u);
-    } else {
-      calibration_committed = 1u;
-      apply_calibration_from_eeprom();
-      system_status_get()->cal_rms_deg_x10 = record.cal_rms_deg_x10;
-      system_status_get()->cal_tilt_x_x10 = record.cal_tilt_x_x10;
-      system_status_get()->cal_tilt_y_x10 = record.cal_tilt_y_x10;
-      system_status_get()->cal_good_mics = calibration_result.good_mics;
-      system_status_get()->cal_state = DEVICE_GUI_CAL_OK;
-      system_status_get()->cal_last_ms = HAL_GetTick();
-    }
-  } else {
-    umh_fault_code_t code = (umh_fault_code_t)calibration_result.fault;
-    if (code == UMH_FAULT_NONE) code = UMH_FAULT_CAL_SOLVER;
-    calibration_fail(code, (uint32_t)(-rc));
-  }
-  (void)fpga_link_safe_stop(&fpga_link);
-  demo_building = 0u;
-}
-
-
-static void bench_service(void)
-{
-  uint32_t cmd = umh_bench_cmd;
-  uint32_t saved_cr1;
-  int rc = 0;
-  uint16_t i;
-  if (cmd == UMH_BENCH_CMD_NONE) return;
-  if (aperture_mod_owns_output(&aperture_mod) != 0u) abort_aperture_output();
-  if (motion_engine_owns_output(&motion_engine) != 0u) motion_engine_abort(&motion_engine, &fpga_link);
-  umh_bench_cmd = UMH_BENCH_CMD_NONE;
-  umh_bench_status = 1u;
-  umh_bench_result = 0u;
-  saved_cr1 = fpga_link_calibration_link_begin(&fpga_link);
-  switch (cmd) {
-    case UMH_BENCH_CMD_SELFTEST:
-      calibration_selftest_session();
-      break;
-    case UMH_BENCH_CMD_CALIBRATE:
-      calibration_session();
-      break;
-    case UMH_BENCH_CMD_MEASURE_H:
-      playback_plan_stop(&playback_plan);
-      (void)fpga_link_safe_stop(&fpga_link);
-      discard_block_stream();
-      demo_building = 1u;
-      rc = us_calibration_measure_h(&fpga_link, device_profile_get(),
-                                    (uint8_t)umh_bench_arg[0],
-                                    (uint16_t)umh_bench_arg[1],
-                                    (uint8_t)umh_bench_arg[2],
-                                    umh_bench_arg[3],
-                                    (uint8_t)umh_bench_arg[4],
-                                    NULL, NULL);
-      (void)fpga_link_safe_stop(&fpga_link);
-      demo_building = 0u;
-      break;
-    case UMH_BENCH_CMD_PATTERN:
-      playback_plan_stop(&playback_plan);
-      (void)fpga_link_safe_stop(&fpga_link);
-      discard_block_stream();
-      demo_building = 1u;
-      rc = us_calibration_measure_pattern(&fpga_link,
-                                          (const uint8_t *)umh_bench_phase,
-                                          (const uint8_t *)umh_bench_level,
-                                          (uint16_t)umh_bench_arg[0],
-                                          (uint8_t)umh_bench_arg[1],
-                                          umh_bench_arg[2],
-                                          (uint8_t)umh_bench_arg[3],
-                                          (float *)umh_bench_frame_i,
-                                          (float *)umh_bench_frame_q);
-      (void)fpga_link_safe_stop(&fpga_link);
-      demo_building = 0u;
-      break;
-    case UMH_BENCH_CMD_APPLY_PHASE:
-      for (i = 0u; i < UMH_DEVICE_CHANNEL_COUNT; ++i)
-        renderer.calibration[i].phase = umh_bench_phase[i];
-      /* The renderer keeps a derived copy of the phase offsets, gains and the
-       * calibrated-channel list, so a direct write into calibration[] has to
-       * be published before the next render. */
-      spatial_renderer_refresh_calibration(&renderer, UMH_DEVICE_CHANNEL_COUNT);
-      break;
-    case UMH_BENCH_CMD_START_DEMO:
-      device_gui.selected_demo = (uint8_t)umh_bench_arg[0];
-      rc = gui_demo(NULL);
-      break;
-    case UMH_BENCH_CMD_COMMIT:
-      {
-        eeprom_profile_record_t record = eeprom_profile.record;
-        record.version = EEPROM_PROFILE_VERSION;
-        for (i = 0u; i < UMH_DEVICE_CHANNEL_COUNT; ++i) {
-          record.phase[i] = (uint16_t)((uint16_t)renderer.calibration[i].phase << 8);
-          record.enabled[i / 8u] |= (uint8_t)(1u << (i % 8u));
-          renderer.calibration[i].enabled = 1u;
-        }
-        record.cal_meta_valid = 1u;
-        record.cal_level = (uint16_t)umh_bench_arg[0];
-        record.cal_time_ms = (uint32_t)(system_time_us() / 1000u);
-        if (eeprom_profile_commit(&eeprom_profile, &record) == 0)
-          apply_calibration_from_eeprom();
-        else {
-          /* The EEPROM write failed but calibration[] was already edited, so
-           * publish it instead of leaving the renderer on stale derived
-           * state. */
-          spatial_renderer_refresh_calibration(&renderer, UMH_DEVICE_CHANNEL_COUNT);
-          rc = -1;
-        }
-      }
-      break;
-    default:
-      rc = -2;
-      break;
-  }
-  fpga_link_calibration_link_end(&fpga_link, saved_cr1);
-  umh_bench_result = (uint32_t)rc;
-  umh_bench_status = (rc == 0) ? 2u : 3u;
-}
-
-static void calibration_task(void *argument)
-{
-  (void)argument;
-  for (;;) {
-    /* Only an explicit GUI/bench notification may start an acoustic run.
-     * A timeout merely services the debugger mailbox.  Treating the timeout
-     * as a calibration request made every boot start an unattended sweep,
-     * which emitted ultrasound without any user action and starved the
-     * lower-priority UI task (OLED stayed blank/keys were ignored). */
-    BaseType_t notified = ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(50));
-    if (umh_bench_cmd != UMH_BENCH_CMD_NONE) {
-      bench_service();
-      if (notified == 0) continue;
-    }
-    if (notified == 0) continue;
-    if (calibration_probe_mode != 0u) {
-      calibration_probe_session();
-      calibration_probe_mode = 0u;
-    } else if (calibration_selftest_mode != 0u) {
-      calibration_selftest_mode = 0u;
-      calibration_selftest_session();
-    } else if (calibration_raw_mode != 0u) {
-      calibration_raw_mode = 0u;
-      calibration_raw_session();
-    } else {
-      calibration_session();
-    }
+      job_ok = profile_load(&profile);
+    completed = true;
+    xTaskNotifyGive(rt);
   }
 }
-
-/* Abandon any block being streamed or built.
- *
- * Nineteen call sites used to open-code the same three statements when a
- * command, a demo or a calibration session took over the output: cancel the
- * parser, drop the stream flag and empty the frame ring.  Collecting them
- * keeps the takeover sequence identical everywhere, which is what stops a
- * half-parsed block from surviving into the next owner.  Every site used to be
- * reachable only from the protocol task, so this needs no locking of its own;
- * render_task only ever reads the ring. */
-static void discard_block_stream(void)
+static void finish_job(void)
 {
-  block_parser_cancel(&block_parser);
-  block_stream_active = 0u;
-  frame_ring_init(&frame_ring);
-}
-
-static int gui_demo(void *context)
-{
-  const umh_demo_descriptor_t *descriptor;
-  int result;
-  (void)context;
-  descriptor = demo_engine_descriptor(device_gui.selected_demo);
-  if (descriptor == NULL) return -1;
-  demo_building = 1u;
-  if (aperture_mod_owns_output(&aperture_mod) != 0u) abort_aperture_output();
-  if (motion_engine_owns_output(&motion_engine) != 0u) motion_engine_abort(&motion_engine, &fpga_link);
-  playback_plan_stop(&playback_plan);
-  (void)fpga_link_safe_stop(&fpga_link);
-  discard_block_stream();
-  result = demo_engine_build(device_gui.selected_demo, &renderer, &frame_ring,
-                             system_time_us(), &playback_plan);
-  demo_building = 0u;
-  if (result == 0) render_wake();
-  return result == 0 ? 0 : -1;
-}
-
-static int gui_ws2812_set(void *context)
-{
-  uint8_t r = 0u, g = 0u, b = 0u;
-  int result;
-  (void)context;
-
-  switch (device_gui.ws2812_mode) {
-    case 0u: /* OFF */
-      r = 0u; g = 0u; b = 0u;
-      break;
-    case 1u: /* RED */
-      r = 255u; g = 0u; b = 0u;
-      break;
-    case 2u: /* GREEN */
-      r = 0u; g = 255u; b = 0u;
-      break;
-    case 3u: /* BLUE */
-      r = 0u; g = 0u; b = 255u;
-      break;
-    case 4u: /* WHITE */
-      r = 255u; g = 255u; b = 255u;
-      break;
-    default:
-      r = 0u; g = 0u; b = 0u;
-      break;
+  if (!job_ok && job != CAL_START)
+    fault(FAULT_NV);
+  if (job == CAL_COMMIT) {
+    cal.state = job_ok ? US_CAL_OK : US_CAL_FAIL;
+    cal.progress = 100;
   }
-
-  result = fpga_link_set_ws2812(&fpga_link, r, g, b);
-
-  /* Log error details to system status for debugging */
-  if (result != 0) {
-    system_status_fault(UMH_FAULT_FPGA_OUTPUT, (uint32_t)(-result), UMH_FAULT_WARNING);
-  }
-
-  return result;
+  renderer_init(&renderer, &profile.trim);
+  generation = profile.generation;
+  loaded = true;
+  job = 0;
+  mode = IDLE;
 }
-
-static void send_result(const umh_protocol_frame_t *request, umh_status_t status,
-                        const void *payload, uint16_t length)
+static int start_job(unsigned op)
 {
-  uint8_t status_payload[4];
-  status_payload[0] = (uint8_t)status;
-  status_payload[1] = (uint8_t)frame_ring_count(&frame_ring);
-  status_payload[2] = (uint8_t)frame_ring_free(&frame_ring);
-  status_payload[3] = 0u;
-  if (status == UMH_STATUS_OK && payload != NULL && length != 0u) {
-    send_response(request, UMH_MSG_ACK, payload, length);
-  } else {
-    send_response(request, status == UMH_STATUS_OK ? UMH_MSG_ACK : UMH_MSG_NACK,
-                  status_payload, sizeof(status_payload));
+  if (!loaded || job || mode != IDLE || sensing.width)
+    return BUSY;
+  if (op == CAL_START) {
+    uint8_t phase;
+    if (!carrier_sync_phase(&phase))
+      return UNLOCKED;
+    if (!(link_status.flags & AWAKE))
+      return NOT_READY;
+    cal = (cal_status_t){.state = US_CAL_WAIT};
+    memset(&arena.solver, 0, sizeof arena.solver);
+    abort_cal = false;
+    mode = CALIBRATING;
   }
-  if (status != UMH_STATUS_OK) {
-    system_status_get()->protocol_errors++;
-    system_status_fault(fault_code_for_status(status,
-                                               request != NULL ? request->header.message_type : 0u),
-                         status,
-                         status == UMH_STATUS_IO ? UMH_FAULT_CRITICAL : UMH_FAULT_WARNING);
+  if (op == CAL_COMMIT)
+    cal = (cal_status_t){.state = US_CAL_WRITE};
+  job = op;
+  xTaskNotifyGive(ops);
+  return OK;
+}
+static void end_probe(int rc)
+{
+  probe_t *t = probe;
+  probing = false;
+  if (t) {
+    t->rc = rc;
+    probe = NULL;
+    xTaskNotifyGive(ops);
   }
 }
-
-/* Wake the protocol task after another task queues a response. */
-static void protocol_wake(void)
+static void clear_tx(void)
 {
-  TaskHandle_t current = xTaskGetCurrentTaskHandle();
-  if (umh_protocol_task_handle != NULL &&
-      (TaskHandle_t)umh_protocol_task_handle != current)
-    (void)xTaskNotifyGive((TaskHandle_t)umh_protocol_task_handle);
+  sequence_clear();
+  envelope_clear();
+  emitter_reset();
+  if (!job)
+    mode = IDLE;
+  wake_comms();
 }
-
-static void send_response(const umh_protocol_frame_t *request, uint8_t type,
-                          const void *payload, uint16_t length)
+static bool stop_all(void)
 {
-  uint8_t *output;
-  uint16_t encoded;
-  uint8_t flags = UMH_FLAG_RESPONSE;
-  if (type == UMH_MSG_NACK) flags |= UMH_FLAG_ERROR;
-  output = umh_usb_tx_acquire();
-  if (output == NULL) {
-    system_status_get()->usb_dropped++;
-    system_status_fault(UMH_FAULT_USB_TX_DROP, system_status_get()->usb_dropped, UMH_FAULT_WARNING);
+  abort_cal = true;
+  local_cal = false;
+  bool tx = transact(TX_STOP, 0, NULL, 0, NULL);
+  bool ok = sense_start(NULL) && tx;
+  if (!ok)
+    fault(FAULT_SPI);
+  clear_tx();
+  sensing = (sense_t){0};
+  emitter_gate(false);
+  stream_reset();
+  end_probe(-1);
+  return ok;
+}
+static void failure(int rc)
+{
+  fault(rc == UNLOCKED ? FAULT_SYNC : FAULT_SPI);
+  stop_all();
+}
+static void service_probe(void)
+{
+  probe_t *t = probe;
+  if (!t)
+    return;
+  if (abort_cal) {
+    end_probe(-1);
     return;
   }
-  encoded = umh_protocol_encode(type, flags,
-                                request != NULL ? request->header.transaction_id : 0u,
-                                request != NULL ? request->header.stream_sequence : 0u,
-                                (const uint8_t *)payload, length, output, UMH_USB_TX_SLOT_SIZE);
-  if (encoded == 0u || umh_usb_tx_commit(output, encoded) == 0u) {
-    system_status_get()->usb_dropped++;
-    system_status_fault(UMH_FAULT_USB_TX_DROP, system_status_get()->usb_dropped, UMH_FAULT_WARNING);
-  } else {
-    protocol_wake();
-  }
-}
-
-static void respond_legacy_storage(const umh_protocol_frame_t *frame)
-{
-  if (frame->header.message_type == UMH_MSG_LIB_STATUS && frame->payload_size == 0u) {
-    umh_lib_status_wire_t wire;
-    memset(&wire, 0, sizeof(wire));
-    send_response(frame, UMH_MSG_LIB_STATUS, &wire, (uint16_t)sizeof(wire));
-    return;
-  }
-  send_result(frame, frame->header.message_type == UMH_MSG_LIB_STOP ?
-              UMH_STATUS_OK : UMH_STATUS_UNSUPPORTED, NULL, 0u);
-}
-
-/* UAC is a producer of the existing AM engine, never a second FPGA path.
- * All control/start/feed work runs in protocol task context.  Explicit legacy
- * takeovers inhibit this UAC stream until the host opens a new AS epoch. */
-static void usb_audio_release(void)
-{
-  usb_audio_env_count = 0u;
-  if (usb_audio_owns != 0u) {
-    usb_audio_owns = 0u;
-    umh_usb_audio_stats.owns_output = 0u;
-    ++umh_usb_audio_stats.stops;
-    aperture_mod_abort(&aperture_mod);
-    system_status_clear(UMH_SYSTEM_USB_AUDIO);
-  }
-}
-
-static void usb_audio_cancel(void)
-{
-  usb_audio_blocked_epoch = umh_usb_audio_generation();
-  usb_audio_inhibited = 1u;
-  umh_usb_audio_stats.inhibited = 1u;
-  usb_audio_release();
-}
-
-static void abort_aperture_output(void)
-{
-  usb_audio_cancel();
-  aperture_mod_abort(&aperture_mod);
-}
-
-static uint8_t usb_audio_output_busy(void)
-{
-  return device_gui_calibration_busy(&device_gui) != 0u || demo_building != 0u ||
-      calibration_raw_mode != 0u || calibration_selftest_mode != 0u ||
-      calibration_probe_mode != 0u ||
-      motion_engine_owns_output(&motion_engine) != 0u ||
-      hologram_engine_owns_output(&hologram_engine) != 0u ||
-      playback_plan.running != 0u || block_stream_active != 0u ||
-      block_parser.block.active != 0u || frame_ring_count(&frame_ring) != 0u ||
-      (usb_audio_owns == 0u && aperture_mod_owns_output(&aperture_mod) != 0u);
-}
-
-static void usb_audio_service(void)
-{
-  int16_t pcm[UAC_SERVICE_BLOCK];
-  uint8_t envelope[USB_AUDIO_DSP_OUTPUT_MAX];
-  uint32_t epoch = umh_usb_audio_generation();
-  uint8_t block;
-  if (epoch != usb_audio_epoch) {
-    usb_audio_release();
-    usb_audio_dsp_reset(&usb_audio_dsp);
-    usb_audio_epoch = epoch;
-    usb_audio_sequence = 0u;
-    if (epoch != usb_audio_blocked_epoch) usb_audio_inhibited = 0u;
-  }
-  if (usb_audio_owns != 0u && aperture_mod.state == UMH_MOD_OFF)
-    usb_audio_cancel(); /* a hardware fault or another producer ended this session */
-  if (umh_usb_audio_debug_inhibit != 0u) usb_audio_release();
-  umh_usb_audio_stats.inhibited = usb_audio_inhibited;
-  if (umh_usb_audio_streaming() == 0u || umh_usb_audio_mute() != 0u ||
-      usb_audio_inhibited != 0u ||
-      hUsbDeviceFS.dev_state != USBD_STATE_CONFIGURED ||
-      (uint32_t)(HAL_GetTick() - umh_usb_audio_last_packet_ms()) >= UMH_USB_AUDIO_TIMEOUT_MS ||
-      usb_audio_output_busy() != 0u) {
-    usb_audio_release();
-    umh_usb_audio_discard();
-    usb_audio_dsp_reset(&usb_audio_dsp);
-    return;
-  }
-  /* Four packets per pass bounds latency for CDC.
-   * The 20 kHz FIFO render task remains the highest-priority consumer. */
-  for (block = 0u; block < 4u; ++block) {
-    uint16_t count = umh_usb_audio_read(pcm, UAC_SERVICE_BLOCK);
-    uint16_t output, i;
-    uint8_t maximum = 0u, minimum = 128u;
-    uint32_t cycles;
-    if (count == 0u) break;
-    cycles = DWT->CYCCNT;
-    /* The UAC Feature Unit volume is deliberately not applied to the 8-bit
-     * envelope.  The OS endpoint volume is commonly -6..-20 dB; scaling
-     * 0..128 after the AGC leaves only a handful of codes and is heard as
-     * the mechanical/robotic distortion of the UAC path.  UMH Speaker never
-     * has this stage: the host sends the full-scale 0..128 envelope.  Keep
-     * the modulator at 0 dB; the AGC already normalises whatever PCM level
-     * the host delivers. */
-    output = usb_audio_dsp_process(&usb_audio_dsp, pcm, count,
-                                    32768u, envelope);
-    cycles = DWT->CYCCNT - cycles;
-    if (cycles > umh_usb_audio_stats.max_process_cycles)
-      umh_usb_audio_stats.max_process_cycles = cycles;
-    umh_usb_audio_stats.processed_samples += count;
-    umh_usb_audio_stats.envelope_samples += output;
-    for (i = 0u; i < output; ++i) {
-      if (envelope[i] > maximum) maximum = envelope[i];
-      if (envelope[i] < minimum) minimum = envelope[i];
-    }
-    umh_usb_audio_stats.level_min = minimum;
-    umh_usb_audio_stats.level_max = maximum;
-    if (output == 0u) continue;
-    /* Recheck the USB epoch after DSP: an ISR may have reset/muted the stream
-     * while the samples were processed.  Stale samples must never be fed. */
-    if (umh_usb_audio_generation() != epoch || umh_usb_audio_mute() != 0u ||
-        usb_audio_inhibited != 0u || umh_usb_audio_streaming() == 0u) {
-      usb_audio_release();
+  if (!probing) {
+    target.field = *t->field;
+    output_options(255, false);
+    if (!credit() || !sense_start(t->sense)) {
+      failure(IO_ERROR);
       return;
     }
-    if (usb_audio_owns == 0u) {
-      if (umh_usb_audio_debug_inhibit != 0u) continue;
-      const umh_mod_config_wire_t config = {
-        .x_um = 0, .y_um = 0, .z_um = 1000000,
-        .phase = 0u, .level = 255u, .envelope_rate_hz = 20000u,
-        /* Match UMH Speaker's 1536-sample (76.8 ms) prebuffer.  The old 512
-         * left the aperture clock servo target well above the actual fill,
-         * which kept a permanent negative correction and made the servo hunt
-         * slowly (audible as a 1..5 Hz pitch/level wobble on a steady tone).
-         * The CDC reference path always runs at 1536. */
-        .prebuffer_samples = 1536u, .flags = 0u
-      };
-      if (maximum == 0u) continue; /* no emission/ownership on digital silence */
-      usb_audio_owns = 1u; /* publish before configure can yield on an SPI mutex */
-      /* The CDC MOD_CONFIGURE path always clears the WS2812s first; the UAC
-       * path never did.  A lit/breathing LED bank draws its PWM current from
-       * the same rail as the transducer drivers and shows up as a low-rate
-       * amplitude modulation of the 40 kHz carrier. */
-      (void)fpga_link_set_ws2812(&fpga_link, 0u, 0u, 0u);
-      if (aperture_mod_configure(&aperture_mod, &renderer, &fpga_link,
-                                  (const uint8_t *)&config, sizeof(config)) != 0) {
-        usb_audio_cancel();
-        return;
-      }
-      if (usb_audio_owns == 0u || usb_audio_inhibited != 0u ||
-          umh_usb_audio_debug_inhibit != 0u ||
-          umh_usb_audio_generation() != epoch || umh_usb_audio_mute() != 0u) {
-        usb_audio_release();
-        return;
-      }
-      if (aperture_mod_start(&aperture_mod) != 0) {
-        usb_audio_cancel();
-        return;
-      }
-      ++umh_usb_audio_stats.starts;
-      umh_usb_audio_stats.owns_output = 1u;
-      system_status_set(UMH_SYSTEM_USB_AUDIO);
-      render_wake();
+    int rc = emit(true);
+    if (rc) {
+      failure(rc);
+      return;
     }
-    if (output != 0u) {
-      if ((uint32_t)usb_audio_env_count + output > sizeof(usb_audio_env_block)) {
-        if (aperture_mod_feed(&aperture_mod, usb_audio_env_block,
-                              usb_audio_env_count, usb_audio_sequence++) != 0) {
-          usb_audio_cancel();
-          return;
-        }
-        usb_audio_env_count = 0u;
-      }
-      memcpy(&usb_audio_env_block[usb_audio_env_count], envelope, output);
-      usb_audio_env_count = (uint16_t)(usb_audio_env_count + output);
-      if (usb_audio_env_count >= sizeof(usb_audio_env_block)) {
-        if (aperture_mod_feed(&aperture_mod, usb_audio_env_block,
-                              usb_audio_env_count, usb_audio_sequence++) != 0) {
-          usb_audio_cancel();
-          return;
-        }
-        usb_audio_env_count = 0u;
-      }
+    probe_end = TIM2->CNT + t->burst;
+    probing = true;
+  } else if ((int32_t)(TIM2->CNT - probe_end) >= 0) {
+    if (fade() || !transact(TX_STOP, 0, NULL, 0, NULL) || !(link_status.flags & DONE) ||
+        link_status.ready != t->sense->count ||
+        !sense_read(0, t->sense->count, 16, (uint8_t *)&arena.solver.capture)) {
+      failure(IO_ERROR);
+      return;
     }
+
+    emitter_reset();
+    end_probe(0);
   }
 }
-
-/* Single-channel burst start from silence (UMH_MSG_RAMP_BURST).
- *
- * The array is muted and one element is enabled through the FPGA common-level
- * path: all 84 phases are zero and only the selected staging level byte is a
- * non-zero enable marker, so the event builder substitutes the streamed
- * common level for that one channel and mutes every other.  The ramp itself
- * is played by the FPGA's own level FIFO, which consumes one level per two
- * carrier periods (50 us at 40 kHz), so the MCU never has to time the steps
- * and protocol or USB jitter cannot reach the output envelope.
- *
- * ramp_ticks = 0 plays a single level, i.e. the hard step the block path
- * produces anyway; ramp_ticks = 6 spreads 0 -> level over 300 us.  The last
- * level is held until STOP_PLAN / CLEAR_PLAN, which also drops the FPGA out
- * of common-level mode so the next ordinary FRAME is not rebuilt at the held
- * common amplitude. */
-static int ramp_burst_start(uint8_t channel, uint8_t level, uint8_t ramp_ticks)
+static unsigned stride(void)
 {
-  uint8_t phases[UMH_DEVICE_CHANNEL_COUNT];
-  uint8_t enables[UMH_DEVICE_CHANNEL_COUNT];
-  /* The wire contract documents ramp_ticks as 0..31; keeping the buffer at
-   * that bound keeps this bench command off the protocol task's stack budget. */
-  uint8_t levels[32];
-  uint8_t count;
-  uint16_t i;
-  if (channel >= UMH_DEVICE_CHANNEL_COUNT || level == 0u ||
-      ramp_ticks >= sizeof(levels)) return -1;
-  memset(phases, 0, sizeof(phases));
-  memset(enables, 0, sizeof(enables));
-  enables[channel] = 1u;
-  if (ramp_ticks == 0u) {
-    levels[0] = level;
-    count = 1u;
-  } else {
-    for (i = 0u; i <= ramp_ticks; ++i)
-      levels[i] = (uint8_t)(((uint16_t)level * i + (uint16_t)ramp_ticks / 2u) /
-                            (uint16_t)ramp_ticks);
-    count = (uint8_t)(ramp_ticks + 1u);
+  return sensing.flags & BASEBAND ? 8 : 16;
+}
+static int configure_sense(const sense_t *s)
+{
+  if (s) {
+    if (!s->width || s->width > 64 || !s->count || s->count > 64 || s->flags & ~3u || s->reserved ||
+        s->step < s->width)
+      return INVALID;
+    if (!(link_status.flags & AWAKE))
+      return NOT_READY;
+    if (!(s->flags & CONTINUOUS) && mode != ENVELOPE && !credit())
+      return IO_ERROR;
   }
-  if (fpga_link_mod_begin(&fpga_link, phases, enables, 0u, 0u) != 0) return -2;
-  if (fpga_link_mod_feed(&fpga_link, levels, count) < 0) {
-    (void)fpga_link_mod_mode(&fpga_link, 0u, 0u);
-    (void)fpga_link_safe_stop(&fpga_link);
-    return -3;
+  if (!sense_start(s))
+    return IO_ERROR;
+  stream_reset();
+  first_sample = 0;
+  sensing = s ? *s : (sense_t){0};
+  emitter_gate(s && !(s->flags & CONTINUOUS));
+  return OK;
+}
+static int drain(void)
+{
+  if (!transact(SPI_STATUS, 0, NULL, 0, NULL))
+    return IO_ERROR;
+  if (link_status.flags & OVERFLOW)
+    fault(FAULT_OVERFLOW);
+  unsigned n = link_status.ready;
+  if (!n)
+    return OK;
+  packet_t *p = stream_reserve();
+  if (!p)
+    return OK;
+  if (!sense_read(0, n, stride(), p->data))
+    return IO_ERROR;
+  stream_t info = {first_sample,  link_status.time_us, n,
+                   sensing.flags, sensing.width,       (link_status.flags & OVERFLOW) != 0};
+  memcpy(p->data, &info, sizeof info);
+  p->h = (header_t){V8_MAGIC, MIC_DATA, OK, first_sample, sizeof(info) + n * stride(), 0};
+  first_sample += n;
+  stream_publish(p);
+  return OK;
+}
+static int dispatch(const packet_t *req, packet_t *out)
+{
+  unsigned op = req->h.op, n = req->h.bytes;
+  const uint8_t *p = req->data;
+  uint8_t phase;
+  switch (op) {
+  case ESTOP:
+    if (n)
+      return INVALID;
+    return stop_all() ? OK : IO_ERROR;
+  case DESCRIBE: {
+    if (n)
+      return INVALID;
+    memcpy(out->data, &device, sizeof device);
+    memcpy(out->data + offsetof(umh_device_profile_t, generation), &generation, 4);
+    out->h.bytes = sizeof device;
+    return OK;
   }
-  return 0;
+  case STATUS: {
+    if (n)
+      return INVALID;
+    if (!transact(SPI_STATUS, 0, NULL, 0, NULL))
+      return IO_ERROR;
+    status_t s;
+    status_snapshot(&s);
+    memcpy(out->data, &s, sizeof s);
+    out->h.bytes = sizeof s;
+    return OK;
+  }
+  case SYNC_GET: {
+    if (n)
+      return INVALID;
+    sync_t s;
+    system_sync_snapshot(&s.edge);
+    carrier_sync_get_status(&s.carrier);
+    memcpy(out->data, &s, sizeof s);
+    out->h.bytes = sizeof s;
+    return OK;
+  }
+  case CAL_STATUS:
+    if (n)
+      return INVALID;
+    memcpy(out->data, &cal, sizeof cal);
+    out->h.bytes = sizeof cal;
+    return OK;
+  case CAL_READ:
+    if (!loaded)
+      return NOT_READY;
+    if (n)
+      return INVALID;
+    memcpy(out->data, &renderer.trim, sizeof renderer.trim);
+    out->h.bytes = sizeof renderer.trim;
+    return OK;
+  }
+  if (job || !loaded)
+    return op == ENV_FEED ? NOT_READY : BUSY;
+  switch (op) {
+  case SYNC_SET: {
+    umh_carrier_sync_config_t c;
+    if (n != sizeof c || p[0] > 2 || p[2] || p[3])
+      return INVALID;
+    if (mode != IDLE)
+      return BUSY;
+    memcpy(&c, p, n);
+    return carrier_sync_configure(&c) ? INVALID : OK;
+  }
+  case CAL_START:
+    return n ? INVALID : start_job(op);
+  case CAL_COMMIT:
+    if (n != sizeof requested)
+      return INVALID;
+    memcpy(&requested, p, n);
+    for (unsigned i = 0; i < CHANNELS; i++)
+      if (requested.ch[i].enabled > 1)
+        return INVALID;
+    return requested.reserved ? INVALID : start_job(op);
+  case GUARD:
+    return n == 2 ? guard(p[0], p[1]) : INVALID;
+  case RGB:
+    return n == 3 ? emit_rgb((rgb_t){p[0], p[1], p[2]}) : INVALID;
+  case MIC_START: {
+    sense_t s;
+    if (n != sizeof s)
+      return INVALID;
+    memcpy(&s, p, n);
+    return configure_sense(&s);
+  }
+  case MIC_STOP:
+    return n ? INVALID : configure_sense(NULL);
+  case MIC_READ:
+    if (n != 2 || !p[1] || p[0] + p[1] > sensing.count || (sensing.flags & CONTINUOUS))
+      return INVALID;
+    if (!transact(SPI_STATUS, 0, NULL, 0, NULL))
+      return IO_ERROR;
+    if (!(link_status.flags & DONE))
+      return NOT_READY;
+    if (!sense_read(p[0], p[1], stride(), (uint8_t *)out))
+      return IO_ERROR;
+    out->h.bytes = p[1] * stride();
+    return OK;
+  case STOP: {
+    if (n)
+      return INVALID;
+    int rc = fade();
+    if (!transact(TX_STOP, 0, NULL, 0, NULL))
+      rc = IO_ERROR;
+    clear_tx();
+    return rc;
+  }
+  }
+  if (!carrier_sync_phase(&phase))
+    return UNLOCKED;
+  if (op == DIRECT) {
+    if (mode != IDLE && mode != DIRECT_MODE)
+      return BUSY;
+    int rc = decode_field(p, n, false);
+    if (rc)
+      return rc;
+    mode = DIRECT_MODE;
+    return emit(false);
+  }
+  if (op >= SEQ_BEGIN && op <= SEQ_TARGET) {
+    if (mode != IDLE && mode != SEQUENCE)
+      return BUSY;
+    return sequence_command(op, p, n);
+  }
+  if (op >= ENV_BEGIN && op <= ENV_STATUS) {
+    if ((op == ENV_BEGIN && mode != IDLE) || (op != ENV_BEGIN && mode != ENVELOPE))
+      return NOT_READY;
+    return envelope_command(op, p, n, out);
+  }
+  return UNSUPPORTED;
 }
 
-static void protocol_frame_received(const umh_protocol_frame_t *frame, void *context)
+static void sleep_us(uint32_t us)
 {
-  umh_status_t status = UMH_STATUS_OK;
-  uint8_t status_payload[8];
-  uint32_t value;
-  uint8_t mod_owns;
-  uint8_t motion_owns;
-  uint8_t hologram_owns;
-  (void)context;
-  if (frame == NULL) return;
-  mod_owns = aperture_mod_owns_output(&aperture_mod);
-  motion_owns = motion_engine_owns_output(&motion_engine);
-  hologram_owns = hologram_engine_owns_output(&hologram_engine);
-  switch (frame->header.message_type) {
-    case UMH_MSG_GET_PROFILE:
-      if (frame->payload_size != 0u) { send_result(frame, UMH_STATUS_BAD_LENGTH, NULL, 0u); return; }
-      send_response(frame, UMH_MSG_PROFILE, &device_profile, (uint16_t)sizeof(device_profile));
-      return;
-    case UMH_MSG_GET_STATUS:
-      if (frame->payload_size != 0u) { send_result(frame, UMH_STATUS_BAD_LENGTH, NULL, 0u); return; }
-      value = system_status_get()->flags;
-      memcpy(status_payload, &value, sizeof(value));
-      value = ((uint32_t)frame_ring_count(&frame_ring) << 16) | frame_ring_free(&frame_ring);
-      memcpy(&status_payload[4], &value, sizeof(value));
-      send_response(frame, UMH_MSG_STATUS, status_payload, sizeof(status_payload));
-      return;
-    case UMH_MSG_GET_SYNC_STATUS:
-      if (frame->payload_size != 0u) { send_result(frame, UMH_STATUS_BAD_LENGTH, NULL, 0u); return; }
-      {
-        umh_sync_status_t snapshot;
-        system_sync_snapshot(&snapshot);
-        send_response(frame, UMH_MSG_SYNC_STATUS, &snapshot, sizeof(snapshot));
-        return;
-      }
-    case UMH_MSG_CARRIER_SYNC_CONFIG:
-      if (frame->payload_size != sizeof(umh_carrier_sync_config_t)) {
-        status = UMH_STATUS_BAD_LENGTH;
-        break;
-      }
-      {
-        umh_carrier_sync_config_t config;
-        memcpy(&config, frame->payload, sizeof(config));
-        if (config.mode > UMH_CARRIER_SYNC_SOURCE ||
-            (config.mode == UMH_CARRIER_SYNC_OFF && config.trim != 0u) ||
-            config.reserved[0] != 0u || config.reserved[1] != 0u) {
-          status = UMH_STATUS_BAD_LENGTH;
-        } else if (config.mode != carrier_sync_mode() &&
-                   (motion_owns != 0u || mod_owns != 0u || hologram_owns != 0u ||
-                    playback_plan.running != 0u || demo_building != 0u ||
-                    device_gui_calibration_busy(&device_gui) != 0u || fpga_link.running != 0u)) {
-          status = UMH_STATUS_BUSY;
-        } else if (carrier_sync_configure(&config) != 0) {
-          status = UMH_STATUS_UNSUPPORTED;
-        }
-      }
-      break;
-    case UMH_MSG_CARRIER_SYNC_STATUS:
-      if (frame->payload_size != 0u) { send_result(frame, UMH_STATUS_BAD_LENGTH, NULL, 0u); return; }
-      {
-        umh_carrier_sync_status_t snapshot;
-        carrier_sync_get_status(&snapshot);
-        send_response(frame, UMH_MSG_CARRIER_SYNC_STATUS, &snapshot, (uint16_t)sizeof(snapshot));
-        return;
-      }
-    case UMH_MSG_BLOCK_BEGIN:
-      if (mod_owns != 0u || motion_owns != 0u || hologram_owns != 0u || playback_plan.running != 0u) {
-        status = UMH_STATUS_BUSY;
-        break;
-      }
-      if (block_stream_active != 0u || frame_ring_count(&frame_ring) != 0u ||
-          block_parser_begin(&block_parser, frame->payload, frame->payload_size) != 0) {
-        block_parser_cancel(&block_parser);
-        frame_ring_init(&frame_ring);
-        status = UMH_STATUS_INVALID_STATE;
-      } else {
-        block_stream_active = 1u;
-        block_stream_expected_sequence = frame->header.stream_sequence + 1u;
-      }
-      break;
-    case UMH_MSG_BLOCK_DATA:
-      if (block_stream_active == 0u ||
-          frame->header.stream_sequence != block_stream_expected_sequence ||
-          block_parser_data(&block_parser, frame->payload, frame->payload_size) != 0) {
-        discard_block_stream();
-        status = frame->header.stream_sequence != block_stream_expected_sequence ?
-                 UMH_STATUS_BAD_SEQUENCE : UMH_STATUS_BAD_LENGTH;
-      } else {
-        ++block_stream_expected_sequence;
-      }
-      break;
-    case UMH_MSG_BLOCK_END:
-      if (block_stream_active == 0u ||
-          frame->header.stream_sequence != block_stream_expected_sequence ||
-          block_parser_end(&block_parser) != 0) {
-        discard_block_stream();
-        status = frame->header.stream_sequence != block_stream_expected_sequence ?
-                 UMH_STATUS_BAD_SEQUENCE : UMH_STATUS_INVALID_STATE;
-      } else {
-        ++block_stream_expected_sequence;
-        block_stream_active = 0u;
-      }
-      break;
-    case UMH_MSG_BLOCK_CANCEL:
-      if (frame->payload_size != 0u) { send_result(frame, UMH_STATUS_BAD_LENGTH, NULL, 0u); return; }
-      discard_block_stream();
-      break;
-    case UMH_MSG_SET_PLAN:
-      if (mod_owns != 0u || motion_owns != 0u || hologram_owns != 0u) { status = UMH_STATUS_BUSY; break; }
-      if (playback_plan.running == 0u && frame->payload_size == sizeof(umh_playback_plan_wire_t) &&
-          frame->payload[4] == UMH_PLAN_START_RESERVED) {
-        status = UMH_STATUS_UNSUPPORTED;
-        break;
-      }
-      if (playback_plan.running != 0u ||
-          frame->payload_size != sizeof(umh_playback_plan_wire_t) ||
-          playback_plan_set(&playback_plan, (const umh_playback_plan_wire_t *)frame->payload) != 0) status = UMH_STATUS_INVALID_STATE;
-      break;
-    case UMH_MSG_SET_DEMO:
-      if (mod_owns != 0u || motion_owns != 0u || hologram_owns != 0u) { status = UMH_STATUS_BUSY; break; }
-      if (frame->payload_size != 1u || frame->payload[0] >= demo_engine_count()) {
-        status = UMH_STATUS_BAD_LENGTH;
-      } else {
-        playback_plan_stop(&playback_plan);
-        (void)fpga_link_safe_stop(&fpga_link);
-        discard_block_stream();
-        if (demo_engine_build(frame->payload[0], &renderer, &frame_ring,
-                              system_time_us(), &playback_plan) != 0) status = UMH_STATUS_INVALID_STATE;
-        else {
-          const umh_demo_descriptor_t *descriptor = demo_engine_descriptor(frame->payload[0]);
-          send_result(frame, UMH_STATUS_OK, descriptor->name,
-                      (uint16_t)strlen(descriptor->name));
-          return;
-        }
-      }
-      break;
-    case UMH_MSG_MOTION_UPLOAD:
-      if (mod_owns != 0u) { status = UMH_STATUS_BUSY; break; }
-      if (motion_engine_upload(&motion_engine, frame->payload, frame->payload_size) != 0)
-        status = UMH_STATUS_BAD_LENGTH;
-      break;
-    case UMH_MSG_MOTION_CONFIG:
-      if (mod_owns != 0u) { status = UMH_STATUS_BUSY; break; }
-      if (motion_engine_configure(&motion_engine, frame->payload, frame->payload_size) != 0)
-        status = UMH_STATUS_BAD_LENGTH;
-      break;
-    case UMH_MSG_MOTION_RATE:
-      if (mod_owns != 0u) { status = UMH_STATUS_BUSY; break; }
-      if (motion_engine_rate(&motion_engine, frame->payload, frame->payload_size) != 0)
-        status = UMH_STATUS_BAD_LENGTH;
-      break;
-    case UMH_MSG_MOTION_START:
-      if (frame->payload_size != 0u) { send_result(frame, UMH_STATUS_BAD_LENGTH, NULL, 0u); return; }
-      if (mod_owns != 0u || device_gui_calibration_busy(&device_gui) != 0u ||
-          demo_building != 0u || (carrier_sync_mode() != UMH_CARRIER_SYNC_OFF && hologram_owns != 0u)) {
-        status = UMH_STATUS_BUSY;
-        break;
-      }
-      {
-        uint8_t unused_phase;
-        if (carrier_sync_motion_phase(&unused_phase) == 0u) { status = UMH_STATUS_INVALID_STATE; break; }
-      }
-      motion_engine_abort(&motion_engine, NULL);
-      playback_plan_stop(&playback_plan);
-      discard_block_stream();
-      if (fpga_link_safe_stop(&fpga_link) != 0) status = UMH_STATUS_IO;
-      else { if (motion_engine_uses_rgb(&motion_engine) == 0u) (void)fpga_link_set_ws2812(&fpga_link, 0u, 0u, 0u); if (motion_engine_start(&motion_engine) != 0) status = UMH_STATUS_INVALID_STATE; }
-      break;
-    case UMH_MSG_MOTION_TARGET:
-      if (mod_owns != 0u) { status = UMH_STATUS_BUSY; break; }
-      if (motion_engine_target(&motion_engine, frame->payload, frame->payload_size) != 0)
-        status = UMH_STATUS_BAD_LENGTH;
-      break;
-    case UMH_MSG_MOTION_STOP:
-      if (frame->payload_size != 0u) { send_result(frame, UMH_STATUS_BAD_LENGTH, NULL, 0u); return; }
-      motion_engine_request_stop(&motion_engine);
-      break;
-    case UMH_MSG_MOTION_STATUS:
-      if (frame->payload_size != 0u) { send_result(frame, UMH_STATUS_BAD_LENGTH, NULL, 0u); return; }
-      {
-        umh_motion_status_wire_t motion_status;
-        motion_engine_get_status(&motion_engine, &motion_status);
-        send_response(frame, UMH_MSG_MOTION_STATUS, &motion_status,
-                      (uint16_t)sizeof(motion_status));
-        return;
-      }
-    case UMH_MSG_START_PLAN:
-      if (frame->payload_size != 0u) { send_result(frame, UMH_STATUS_BAD_LENGTH, NULL, 0u); return; }
-      if (mod_owns != 0u || motion_owns != 0u || hologram_owns != 0u) { status = UMH_STATUS_BUSY; break; }
-      if (playback_plan.configured == 0u ||
-          (block_parser.block.active == 0u && frame_ring_count(&frame_ring) == 0u) ||
-          playback_plan.wire.block_id != block_parser.block.header.block_id ||
-          (block_parser.block.active != 0u && playback_plan.wire.repeat_mode != UMH_PLAN_LOOP_STREAM) ||
-          (playback_plan.wire.repeat_mode != UMH_PLAN_LOOP_STREAM && frame_ring_count(&frame_ring) == 0u)) {
-        status = UMH_STATUS_INVALID_STATE;
-        break;
-      }
-      if (playback_plan.wire.repeat_mode == UMH_PLAN_LOOP_RAM &&
-          frame_ring_snapshot(&frame_ring, block_parser_duration(&block_parser)) != 0) {
-        status = UMH_STATUS_INVALID_STATE;
-        break;
-      }
-      if (playback_plan_start(&playback_plan,
-                              frame_ring_count(&frame_ring),
-                              block_parser.block.header.start_time) != 0) status = UMH_STATUS_INVALID_STATE;
-      break;
-    case UMH_MSG_STOP_PLAN:
-      if (frame->payload_size != 0u) { send_result(frame, UMH_STATUS_BAD_LENGTH, NULL, 0u); return; }
-      usb_audio_cancel();
-      if (mod_owns != 0u) abort_aperture_output();
-      if (motion_owns != 0u) motion_engine_request_stop(&motion_engine);
-      if (hologram_owns != 0u) hologram_engine_request_stop(&hologram_engine);
-      playback_plan_stop(&playback_plan);
-      discard_block_stream();
-      if (motion_owns == 0u && hologram_owns == 0u) (void)fpga_link_safe_stop(&fpga_link);
-      break;
-    case UMH_MSG_CLEAR_PLAN:
-      if (frame->payload_size != 0u) { send_result(frame, UMH_STATUS_BAD_LENGTH, NULL, 0u); return; }
-      usb_audio_cancel();
-      if (mod_owns != 0u) abort_aperture_output();
-      if (motion_owns != 0u) motion_engine_abort(&motion_engine,
-          carrier_sync_mode() == UMH_CARRIER_SYNC_OFF ? &fpga_link : NULL);
-      if (hologram_owns != 0u) hologram_engine_abort(&hologram_engine, &fpga_link);
-      playback_plan_stop(&playback_plan);
-      if (fpga_link_safe_stop(&fpga_link) != 0 && carrier_sync_mode() != UMH_CARRIER_SYNC_OFF)
-        status = UMH_STATUS_IO;
-      playback_plan_clear(&playback_plan);
-      discard_block_stream();
-      break;
-    case UMH_MSG_HOLOGRAM_UPLOAD:
-      if (mod_owns != 0u || motion_owns != 0u) { status = UMH_STATUS_BUSY; break; }
-      if (hologram_engine_upload(&hologram_engine, frame->payload,
-                                 frame->payload_size) != 0)
-        status = UMH_STATUS_BAD_LENGTH;
-      break;
-    case UMH_MSG_HOLOGRAM_CONFIG:
-      if (mod_owns != 0u || motion_owns != 0u) { status = UMH_STATUS_BUSY; break; }
-      if (hologram_engine_configure(&hologram_engine, frame->payload,
-                                    frame->payload_size) != 0)
-        status = UMH_STATUS_BAD_LENGTH;
-      break;
-    case UMH_MSG_HOLOGRAM_START:
-      if (frame->payload_size != 0u) { send_result(frame, UMH_STATUS_BAD_LENGTH, NULL, 0u); return; }
-      if (mod_owns != 0u || motion_owns != 0u || device_gui_calibration_busy(&device_gui) != 0u ||
-          demo_building != 0u) { status = UMH_STATUS_BUSY; break; }
-      /* Same hand-over protocol as MOTION_START: give up the block path, put the
-       * FPGA in a safe state, then own the output. */
-      playback_plan_stop(&playback_plan);
-      discard_block_stream();
-      if (fpga_link_safe_stop(&fpga_link) != 0) status = UMH_STATUS_IO;
-      else {
-        (void)fpga_link_set_ws2812(&fpga_link, 0u, 0u, 0u);
-        hologram_engine_start(&hologram_engine);
-        if (hologram_engine_owns_output(&hologram_engine) == 0u)
-          status = UMH_STATUS_INVALID_STATE;
-      }
-      break;
-    case UMH_MSG_HOLOGRAM_STOP:
-      if (frame->payload_size != 0u) { send_result(frame, UMH_STATUS_BAD_LENGTH, NULL, 0u); return; }
-      hologram_engine_request_stop(&hologram_engine);
-      break;
-    case UMH_MSG_HOLOGRAM_STATUS:
-      if (frame->payload_size != 0u) { send_result(frame, UMH_STATUS_BAD_LENGTH, NULL, 0u); return; }
-      {
-        umh_hologram_status_wire_t hologram_status;
-        hologram_engine_get_status(&hologram_engine, &hologram_status);
-        send_response(frame, UMH_MSG_HOLOGRAM_STATUS, &hologram_status,
-                      (uint16_t)sizeof(hologram_status));
-        return;
-      }
-    case UMH_MSG_FPGA_STATUS:
-      if (frame->payload_size != 0u) { send_result(frame, UMH_STATUS_BAD_LENGTH, NULL, 0u); return; }
-      send_response(frame, UMH_MSG_FPGA_STATUS, fpga_link_status(&fpga_link), sizeof(fpga_status_wire_t));
-      return;
-    case UMH_MSG_EEPROM_READ:
-      if (frame->payload_size != 0u) { send_result(frame, UMH_STATUS_BAD_LENGTH, NULL, 0u); return; }
-      send_response(frame, UMH_MSG_EEPROM_READ, eeprom_profile_current(&eeprom_profile), sizeof(eeprom_profile_record_t));
-      return;
-    case UMH_MSG_EEPROM_WRITE:
-      if (frame->payload_size != sizeof(eeprom_profile_record_t)) status = UMH_STATUS_BAD_LENGTH;
-      else {
-        memcpy(&eeprom_pending, frame->payload, sizeof(eeprom_pending));
-        eeprom_pending_valid = 1u;
-      }
-      break;
-    case UMH_MSG_EEPROM_COMMIT:
-      if (frame->payload_size != 0u || eeprom_pending_valid == 0u ||
-          eeprom_profile_commit(&eeprom_profile, &eeprom_pending) != 0) status = UMH_STATUS_IO;
-      else {
-        eeprom_pending_valid = 0u;
-        /* Make a host-written calibration record effective immediately; the
-         * same hook is used by the on-device calibration task after it
-         * commits a successful run. */
-        apply_calibration_from_eeprom();
-      }
-      break;
-    case UMH_MSG_CAL_RESULT:
-      if (frame->payload_size != 0u) { send_result(frame, UMH_STATUS_BAD_LENGTH, NULL, 0u); return; }
-      {
-        umh_cal_result_wire_t wire;
-        memset(&wire, 0, sizeof(wire));
-        memcpy(wire.phase, calibration_result.phase_byte, UMH_DEVICE_CHANNEL_COUNT);
-        wire.progress = calibration_result.progress;
-        wire.good_mics = calibration_result.good_mics;
-        wire.fault = calibration_result.fault;
-        wire.quality_flags = calibration_result.quality_flags;
-        wire.used_gate_count = calibration_result.used_gate_count;
-        wire.used_gate_width = calibration_result.used_gate_width;
-        wire.used_gate_start = calibration_result.used_gate_start;
-        wire.reserved = system_status_get()->cal_state;        /* device_gui_cal_state_t */
-        wire.block_count = calibration_result.patterns_used;
-        wire.rms_before_deg = calibration_result.rms_before_deg;
-        wire.rms_after_deg = calibration_result.rms_after_deg;
-        wire.mic_consistency_deg = calibration_result.mic_consistency_deg;
-        wire.residual = calibration_result.drift_deg;          /* saturated blocks */
-        wire.distance_m = calibration_result.table_mm * 0.001f;
-        wire.tilt_x_deg = calibration_result.tilt_x_deg;
-        wire.tilt_y_deg = calibration_result.tilt_y_deg;
-        wire.echo_ratio = calibration_result.echo_mag;
-        wire.mic_ratio = calibration_result.coupling_db;       /* p90/p10 amplitude, dB */
-        wire.verify_gain_db = calibration_result.verify_gain_db;
-        wire.correction_rms_deg = calibration_result.correction_rms_deg;
-        wire.amp_p10 = calibration_result.amp_p10;
-        wire.amp_p90 = calibration_result.amp_p90;
-        wire.pairs_used = calibration_result.pairs_used;
-        wire.channels_covered = calibration_result.channels_covered;
-        wire.dead_count = calibration_result.dead_count;
-        wire.verify_wins = calibration_result.sign_hypothesis;
-        wire.verify_sets = (uint8_t)calibration_result.reserved1;
-        wire.committed = calibration_committed;
-        wire.method = calibration_result.geom_hypothesis;
-        memcpy(wire.amplitude, calibration_result.amplitude, UMH_DEVICE_CHANNEL_COUNT);
-        memcpy(wire.coverage, calibration_result.coverage, UMH_DEVICE_CHANNEL_COUNT);
-        send_response(frame, UMH_MSG_CAL_RESULT, &wire, (uint16_t)sizeof(wire));
-        return;
-      }
-    case UMH_MSG_CAL_DUMP:
-      if (frame->payload_size != 6u && frame->payload_size != 7u) {
-        send_result(frame, UMH_STATUS_BAD_LENGTH, NULL, 0u); return;
-      }
-      {
-        uint32_t offset = read_u32(&frame->payload[0]);
-        uint16_t length = (uint16_t)((uint16_t)frame->payload[4] | ((uint16_t)frame->payload[5] << 8));
-        uint8_t section = (frame->payload_size == 7u) ? frame->payload[6] : 0u;
-        int copied;
-        if (length > sizeof(calibration_dump_buffer)) length = sizeof(calibration_dump_buffer);
-        copied = us_calibration_dump_read(section, offset, calibration_dump_buffer, length);
-        if (copied < 0) { send_result(frame, UMH_STATUS_BAD_LENGTH, NULL, 0u); return; }
-        send_response(frame, UMH_MSG_CAL_DUMP, calibration_dump_buffer, (uint16_t)copied);
-        return;
-      }
-    case UMH_MSG_CAL_RAW:
-      if (frame->payload_size != 8u) { send_result(frame, UMH_STATUS_BAD_LENGTH, NULL, 0u); return; }
-      if (mod_owns != 0u || motion_owns != 0u || hologram_owns != 0u) { status = UMH_STATUS_BUSY; break; }
-      if (calibration_raw_mode != 0u || device_gui_calibration_busy(&device_gui) != 0u) {
-        status = UMH_STATUS_BUSY;
-      } else if (frame->payload[0] == 0u || frame->payload[3] == 0u ||
-                 frame->payload[3] > 64u) {
-        status = UMH_STATUS_BAD_LENGTH;
-      } else {
-        calibration_raw_level = frame->payload[0];
-        calibration_raw_gate_start = (uint16_t)((uint16_t)frame->payload[1] |
-                                                ((uint16_t)frame->payload[2] << 8));
-        calibration_raw_gate_width = frame->payload[3];
-        calibration_raw_burst_us = (uint16_t)((uint16_t)frame->payload[4] |
-                                              ((uint16_t)frame->payload[5] << 8));
-        calibration_raw_patterns = (uint16_t)((uint16_t)frame->payload[6] |
-                                              ((uint16_t)frame->payload[7] << 8));
-        if (calibration_raw_patterns == 0u || calibration_raw_burst_us == 0u) {
-          status = UMH_STATUS_BAD_LENGTH;
-        } else {
-          calibration_raw_mode = 1u;
-          if (calibration_task_handle == NULL) status = UMH_STATUS_INVALID_STATE;
-          else {
-            (void)xTaskNotifyGive((TaskHandle_t)calibration_task_handle);
-            status = UMH_STATUS_OK;
-          }
-        }
-      }
-      break;
-    case UMH_MSG_CAL_START:
-      if (frame->payload_size != 0u) { send_result(frame, UMH_STATUS_BAD_LENGTH, NULL, 0u); return; }
-      if (mod_owns != 0u || motion_owns != 0u || hologram_owns != 0u) { status = UMH_STATUS_BUSY; break; }
-      if (calibration_task_handle == NULL) status = UMH_STATUS_INVALID_STATE;
-      else if (calibration_raw_mode != 0u ||
-               device_gui_calibration_busy(&device_gui) != 0u) status = UMH_STATUS_BUSY;
-      else {
-        device_gui_calibration_begin(&device_gui);
-        calibration_result.progress = 0u;
-        calibration_committed = 0u;
-        system_status_get()->cal_state = DEVICE_GUI_CAL_WAIT;
-        (void)xTaskNotifyGive((TaskHandle_t)calibration_task_handle);
-        status = UMH_STATUS_OK;
-      }
-      break;
-    case UMH_MSG_CAL_SELFTEST:
-      if (frame->payload_size != 0u) { send_result(frame, UMH_STATUS_BAD_LENGTH, NULL, 0u); return; }
-      if (mod_owns != 0u || motion_owns != 0u || hologram_owns != 0u) { status = UMH_STATUS_BUSY; break; }
-      if (calibration_task_handle == NULL) status = UMH_STATUS_INVALID_STATE;
-      else if (calibration_raw_mode != 0u || calibration_selftest_mode != 0u ||
-               device_gui_calibration_busy(&device_gui) != 0u) status = UMH_STATUS_BUSY;
-      else {
-        device_gui_calibration_begin(&device_gui);
-        calibration_selftest_mode = 1u;
-        (void)xTaskNotifyGive((TaskHandle_t)calibration_task_handle);
-        status = UMH_STATUS_OK;
-      }
-      break;
-    case UMH_MSG_CAL_PROBE:
-      /* Asynchronous: no ACK.  The calibration task replies with a
-       * CAL_PROBE frame carrying the same transaction id. */
-      if (frame->payload_size != sizeof(umh_cal_probe_request_t)) {
-        send_result(frame, UMH_STATUS_BAD_LENGTH, NULL, 0u); return;
-      }
-      if (mod_owns != 0u || motion_owns != 0u || hologram_owns != 0u ||
-          calibration_task_handle == NULL || calibration_probe_mode != 0u ||
-          calibration_raw_mode != 0u || calibration_selftest_mode != 0u ||
-          device_gui_calibration_busy(&device_gui) != 0u) {
-        send_result(frame, UMH_STATUS_BUSY, NULL, 0u); return;
-      }
-      memcpy(&calibration_probe_request, frame->payload, sizeof(calibration_probe_request));
-      if (calibration_probe_request.gate_count == 0u ||
-          calibration_probe_request.gate_count > FPGA_MIC_MAX_GATES ||
-          calibration_probe_request.gate_width == 0u ||
-          calibration_probe_request.gate_step < calibration_probe_request.gate_width ||
-          calibration_probe_request.burst_us == 0u) {
-        send_result(frame, UMH_STATUS_BAD_LENGTH, NULL, 0u); return;
-      }
-      calibration_probe_tid = frame->header.transaction_id;
-      calibration_probe_mode = 1u;
-      (void)xTaskNotifyGive((TaskHandle_t)calibration_task_handle);
-      return;
-    case UMH_MSG_CAL_SELFTEST_RESULT:
-      if (frame->payload_size != 0u) { send_result(frame, UMH_STATUS_BAD_LENGTH, NULL, 0u); return; }
-      {
-        umh_cal_self_test_wire_t wire;
-        float coh = calibration_self_test_result.coherence * 1000.0f;
-        if (coh > 65535.0f) coh = 65535.0f;
-        if (coh < 0.0f) coh = 0.0f;
-        memset(&wire, 0, sizeof(wire));
-        wire.valid = (calibration_self_test_result.progress == 100u &&
-                      calibration_self_test_result.channels_measured != 0u) ? 1u : 0u;
-        wire.pass = calibration_self_test_result.pass;
-        wire.good_mics = calibration_self_test_result.good_mics;
-        wire.fault = calibration_self_test_result.fault;
-        wire.channels_measured = calibration_self_test_result.channels_measured;
-        wire.used_gate_start = calibration_self_test_result.used_gate_start;
-        wire.used_level = calibration_self_test_result.used_level;
-        wire.used_gate_width = calibration_self_test_result.used_gate_width;
-        wire.focus_gain_db_x10 = (int16_t)lroundf(calibration_self_test_result.focus_gain_db * 10.0f);
-        wire.coherence_x1000 = (uint16_t)lroundf(coh);
-        wire.predicted_gain_db_x10 = (int16_t)lroundf(calibration_self_test_result.predicted_gain_db * 10.0f);
-        wire.actual_vs_predicted_db_x10 = (int16_t)lroundf(calibration_self_test_result.actual_vs_predicted_db * 10.0f);
-        for (uint8_t m = 0u; m < UMH_DEVICE_MIC_COUNT; ++m) {
-          float mc = calibration_self_test_result.per_mic_coherence[m] * 1000.0f;
-          if (mc > 65535.0f) mc = 65535.0f;
-          if (mc < 0.0f) mc = 0.0f;
-          wire.per_mic_gain_db_x10[m] = (int16_t)lroundf(calibration_self_test_result.per_mic_gain_db[m] * 10.0f);
-          wire.per_mic_coherence_x1000[m] = (uint16_t)lroundf(mc);
-        }
-        send_response(frame, UMH_MSG_CAL_SELFTEST_RESULT, &wire, (uint16_t)sizeof(wire));
-        return;
-      }
-    case UMH_MSG_ERROR_COUNTERS:
-      if (frame->payload_size != 0u) { send_result(frame, UMH_STATUS_BAD_LENGTH, NULL, 0u); return; }
-      {
-        uint32_t counters[5];
-        counters[0] = system_status_get()->protocol_errors;
-        counters[1] = system_status_get()->parser_errors;
-        counters[2] = system_status_get()->fpga_errors;
-        counters[3] = system_status_get()->underruns;
-        counters[4] = system_status_get()->usb_dropped;
-        send_response(frame, UMH_MSG_ERROR_COUNTERS, counters, sizeof(counters));
-        return;
-      }
-    case UMH_MSG_FLASH_READ:
-    case UMH_MSG_FLASH_WRITE:
-    case UMH_MSG_FLASH_DELETE:
-    case UMH_MSG_FLASH_LIST:
-    case UMH_MSG_LIB_BEGIN:
-    case UMH_MSG_LIB_DATA:
-    case UMH_MSG_LIB_END:
-    case UMH_MSG_LIB_STATUS:
-    case UMH_MSG_LIB_START:
-    case UMH_MSG_LIB_STOP:
-      respond_legacy_storage(frame);
-      return;
-    case UMH_MSG_MOD_CONFIGURE:
-      if (frame->payload_size < sizeof(umh_mod_config_wire_t) ||
-          frame->payload_size > (uint16_t)(sizeof(umh_mod_config_wire_t) + 1u +
-                                           UMH_MOD_MAX_EXTRA_POINTS * sizeof(umh_mod_point_wire_t))) {
-        status = UMH_STATUS_BAD_LENGTH;
-        break;
-      }
-      if (device_gui_calibration_busy(&device_gui) != 0u || demo_building != 0u ||
-          motion_owns != 0u) {
-        status = UMH_STATUS_BUSY;
-        break;
-      }
-      if (playback_plan.running != 0u || block_stream_active != 0u ||
-          block_parser.block.active != 0u || frame_ring_count(&frame_ring) != 0u) {
-        status = UMH_STATUS_BUSY;
-        break;
-      }
-      if (aperture_mod_owns_output(&aperture_mod) != 0u)
-        abort_aperture_output();
-      (void)fpga_link_set_ws2812(&fpga_link, 0u, 0u, 0u); if (aperture_mod_configure(&aperture_mod, &renderer, &fpga_link,
-                                 frame->payload, frame->payload_size) != 0)
-        status = UMH_STATUS_INVALID_STATE;
-      break;
-    case UMH_MSG_MOD_START:
-      if (frame->payload_size != 0u) { status = UMH_STATUS_BAD_LENGTH; break; }
-      if (usb_audio_owns != 0u) { status = UMH_STATUS_BUSY; break; }
-      if (aperture_mod_start(&aperture_mod) != 0) status = UMH_STATUS_INVALID_STATE;
-      break;
-    case UMH_MSG_MOD_FEED:
-      if (frame->payload_size == 0u || usb_audio_owns != 0u) return;
-      (void)aperture_mod_feed(&aperture_mod, frame->payload, frame->payload_size,
-                              frame->header.stream_sequence);
-      return;
-    case UMH_MSG_MOD_STOP:
-      if (frame->payload_size != 0u) { status = UMH_STATUS_BAD_LENGTH; break; }
-      usb_audio_cancel();
-      aperture_mod_request_stop(&aperture_mod);
-      system_status_clear(UMH_SYSTEM_UNDERRUN);
-      break;
-    case UMH_MSG_MOD_STATUS:
-      if (frame->payload_size != 0u) { status = UMH_STATUS_BAD_LENGTH; break; }
-      {
-        umh_mod_status_wire_t mod_status;
-        aperture_mod_get_status(&aperture_mod, &mod_status);
-        send_response(frame, UMH_MSG_MOD_STATUS, &mod_status,
-                      (uint16_t)sizeof(mod_status));
-        return;
-      }
-    case UMH_MSG_RAMP_BURST:
-      if (frame->payload_size != 4u) { status = UMH_STATUS_BAD_LENGTH; break; }
-      /* A burst owns the output the way the aperture stream does, so every
-       * other producer has to be idle or explicitly given up below. */
-      if (device_gui_calibration_busy(&device_gui) != 0u || demo_building != 0u ||
-          motion_owns != 0u || hologram_owns != 0u ||
-          playback_plan.running != 0u || block_stream_active != 0u ||
-          block_parser.block.active != 0u || frame_ring_count(&frame_ring) != 0u) {
-        status = UMH_STATUS_BUSY;
-        break;
-      }
-      {
-        int burst = ramp_burst_start(frame->payload[0], frame->payload[1],
-                                     frame->payload[2]);
-        if (burst == -1) status = UMH_STATUS_BAD_LENGTH;
-        else if (burst != 0) status = UMH_STATUS_IO;
-      }
-      break;
-    default:
-      status = UMH_STATUS_UNSUPPORTED;
-      break;
-  }
-  send_result(frame, status, NULL, 0u);
-}
-
-/* The modulation ring can also hold off CDC OUT. */
-uint8_t umh_stream_ingest_space(void)
-{
-  return aperture_mod_rx_ready(&aperture_mod);
-}
-
-static void protocol_task(void *argument)
-{
-  uint32_t count;
-  uint32_t previous_parser_errors = 0u;
-  uint32_t previous_rx_dropped = 0u;
-  uint32_t previous_frame_dropped = 0u;
-  (void)argument;
-  /* Peripheral startup uses mutexes, DMA interrupts and the HAL tick. */
-  application_init();
-  MX_USB_Device_Init();
-  system_status_set(UMH_SYSTEM_CONNECTED);
-  for (;;) {
-    count = umh_rx_ring_parse(&umh_usb_rx_ring, &protocol_parser, 256u);
-    if (count == 0u) {
-      /* CDC OUT and IN-complete ISRs and the UAC packet ISR notify this task.
-       * While the UAC stream is open the block stays bounded so the 40 ms
-       * last-packet timeout still releases the output when the host stops
-       * sending without closing the interface.  A held-off CDC endpoint also
-       * bounds the block: this task is the only one that can re-arm it. */
-      TickType_t wait = (umh_usb_audio_streaming() != 0u || umh_cdc_rx_paused() != 0u)
-                            ? pdMS_TO_TICKS(2u)
-                            : portMAX_DELAY;
-      (void)ulTaskNotifyTake(pdTRUE, wait);
-      count = umh_rx_ring_parse(&umh_usb_rx_ring, &protocol_parser, 256u);
-    }
-    /* Hand the endpoint back once the consumer behind it has room again; a
-     * no-op while it is already armed. */
-    umh_cdc_rx_resume();
-    if (count != 0u) render_wake();
-    usb_audio_service();
-    system_status_get()->parser_errors = umh_protocol_parser_error_count(&protocol_parser);
-    system_status_get()->rx_dropped = umh_usb_rx_ring.dropped_bytes;
-    system_status_get()->frame_dropped = frame_ring.dropped;
-    if (system_status_get()->frame_dropped != previous_frame_dropped) {
-      previous_frame_dropped = system_status_get()->frame_dropped;
-      system_status_fault(UMH_FAULT_FRAME_RING, previous_frame_dropped, UMH_FAULT_CRITICAL);
-    }
-    if (system_status_get()->rx_dropped != previous_rx_dropped) {
-      previous_rx_dropped = system_status_get()->rx_dropped;
-      system_status_fault(UMH_FAULT_USB_RX_DROP, previous_rx_dropped, UMH_FAULT_WARNING);
-    }
-    if (system_status_get()->parser_errors != previous_parser_errors) {
-      previous_parser_errors = system_status_get()->parser_errors;
-      system_status_fault(UMH_FAULT_PROTOCOL_PARSE, previous_parser_errors, UMH_FAULT_WARNING);
-    }
-    umh_usb_tx_service();
-  }
-}
-
-#define RENDER_TIMER_CLOCK_HZ 1000000u
-#define RENDER_TIMER_MAX_WAIT_US 1500u
-
-static void render_timer_init(void)
-{
-  uint32_t timer_clock = HAL_RCC_GetPCLK1Freq();
-  /* On STM32G4 an APB1 prescaler > 1 doubles the timer kernel clock. */
-  if ((RCC->CFGR & RCC_CFGR_PPRE1) != 0u) timer_clock *= 2u;
-  if (timer_clock < RENDER_TIMER_CLOCK_HZ) {
-    system_status_fault(UMH_FAULT_HAL_INIT, 2u, UMH_FAULT_CRITICAL);
-    return;
-  }
-  __HAL_RCC_TIM7_CLK_ENABLE();
-  render_timer.Instance = TIM7;
-  render_timer.Init.Prescaler = (uint16_t)(timer_clock / RENDER_TIMER_CLOCK_HZ - 1u);
-  render_timer.Init.CounterMode = TIM_COUNTERMODE_UP;
-  render_timer.Init.Period = 0xFFFFu;
-  render_timer.Init.ClockDivision = TIM_CLOCKDIVISION_DIV1;
-  render_timer.Init.AutoReloadPreload = TIM_AUTORELOAD_PRELOAD_DISABLE;
-  if (HAL_TIM_Base_Init(&render_timer) != HAL_OK) {
-    system_status_fault(UMH_FAULT_HAL_INIT, 3u, UMH_FAULT_CRITICAL);
-    return;
-  }
-  render_timer.Instance->CR1 |= TIM_CR1_OPM | TIM_CR1_URS;
-  HAL_NVIC_SetPriority(TIM7_IRQn, configLIBRARY_MAX_SYSCALL_INTERRUPT_PRIORITY, 0u);
-  HAL_NVIC_EnableIRQ(TIM7_IRQn);
-  render_timer_ready = 1u;
-}
-
-/* Arm a one-shot microsecond delay.  Keep the service routine minimal: it only
- * wakes the render task, which is then responsible for time re-evaluation. */
-static void render_timer_arm_us(uint32_t delay_us)
-{
-  if (render_timer_ready == 0u || delay_us == 0u) return;
-  if (delay_us > 0xFFFFu) delay_us = 0xFFFFu;
-  TIM7->CR1 &= ~TIM_CR1_CEN;
-  TIM7->DIER &= ~TIM_DIER_UIE;
-  TIM7->CNT = 0u;
-  TIM7->ARR = delay_us - 1u;
+  TIM7->CR1 = TIM_CR1_OPM | TIM_CR1_URS;
+  TIM7->ARR = us ? us - 1 : 0;
   TIM7->EGR = TIM_EGR_UG;
-  TIM7->SR = 0u;
-  TIM7->DIER |= TIM_DIER_UIE;
+  TIM7->SR = 0;
   TIM7->CR1 |= TIM_CR1_CEN;
+  ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+  TIM7->CR1 &= ~TIM_CR1_CEN;
 }
-
-static void render_wait_until_us(uint64_t target_us)
-{
-  for (;;) {
-    uint64_t now = system_time_us();
-    uint64_t delta;
-    if (target_us <= now) return;
-    delta = target_us - now;
-    /* vTaskDelay has 1 ms granularity.  Use the hardware timer for the final
-     * sub-millisecond span so a 200 Hz trajectory is not quantised to the
-     * FreeRTOS tick. */
-    if (render_timer_ready == 0u || delta > RENDER_TIMER_MAX_WAIT_US) {
-      /* Long inter-frame gaps are legitimate (HOLD/ONCE and slow host plans),
-       * but the FPGA must also see periodic link traffic.  Poll status every
-       * millisecond while waiting; if the MCU dies the FPGA watchdog will
-       * still clear the last frame. */
-      if (delta > 5000u) (void)fpga_link_poll_status(&fpga_link);
-      osDelay(1u);
-      continue;
-    }
-    /* A 1 us request would program ARR = 0, which blocks the STM32 basic
-     * timer: no update event, so the task would only wake on the 2 ms notify
-     * timeout.  Spans below the timer granularity are armed with the 4 us
-     * minimum and the task blocks once instead of spinning through the loop
-     * prefix. */
-    if (delta < 4u) delta = 4u;
-    render_timer_arm_us((uint32_t)delta);
-    (void)ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(2u));
-  }
-}
-
 void TIM7_IRQHandler(void)
 {
-  if ((TIM7->SR & TIM_SR_UIF) != 0u) {
-    TIM7->SR = 0u;
-    if (render_task_handle != NULL) {
-      BaseType_t higher_priority_task_woken = pdFALSE;
-      vTaskNotifyGiveFromISR(render_task_handle, &higher_priority_task_woken);
-      portYIELD_FROM_ISR(higher_priority_task_woken);
-    }
-  }
+  TIM7->SR = 0;
+  BaseType_t w = pdFALSE;
+  vTaskNotifyGiveFromISR(rt, &w);
+  portYIELD_FROM_ISR(w);
 }
-
-/* Render-path cycle profile, readable from a debugger as an untyped word array
- * so no DWARF type lookup is involved.
- *   [0] frames submitted          [1] sum loop-entry -> submit-entry cycles
- *   [2] max of [1]                [3] sum cycles inside fpga_link_submit
- *   [4] max of [3]                [5] sum whole-iteration cycles
- *   [6] max of [5]                [7] credit-wait retries */
-volatile uint32_t umh_render_profile[8];
-volatile uint32_t umh_render_burst_yields;
-
-static uint16_t render_previous_fpga_flags;
-static uint32_t render_status_ms;
-
-static void render_fpga_fault_update(void)
+static void rt_engine(void *arg)
 {
-  uint16_t flags = (uint16_t)(fpga_link_status(&fpga_link)->status_flags &
-                              (FPGA_STATUS_UNDERRUN | FPGA_STATUS_OVERFLOW |
-                               FPGA_STATUS_INVALID_FRAME | FPGA_STATUS_OUTPUT_FAULT));
-  if (flags != 0u) system_status_set(UMH_SYSTEM_ERROR);
-  if (flags != 0u && flags != render_previous_fpga_flags) {
-    umh_fault_code_t code = (flags & FPGA_STATUS_OUTPUT_FAULT) != 0u ? UMH_FAULT_FPGA_OUTPUT :
-                             (flags & FPGA_STATUS_INVALID_FRAME) != 0u ? UMH_FAULT_FPGA_INVALID_FRAME :
-                             (flags & FPGA_STATUS_OVERFLOW) != 0u ? UMH_FAULT_FPGA_OVERFLOW :
-                             UMH_FAULT_FPGA_UNDERRUN;
-    system_status_fault(code, flags, UMH_FAULT_CRITICAL);
-  }
-  render_previous_fpga_flags = flags;
-}
-
-static void render_status_tail(uint64_t now_us)
-{
-  if (playback_plan.running != 0u) system_status_set(UMH_SYSTEM_PLAYING);
-  else system_status_clear(UMH_SYSTEM_PLAYING);
-  if (playback_plan.underrun_reported != 0u) {
-    system_status_set(UMH_SYSTEM_UNDERRUN);
-    system_status_get()->underruns++;
-    system_status_fault(UMH_FAULT_FPGA_UNDERRUN, system_status_get()->underruns, UMH_FAULT_WARNING);
-    playback_plan.underrun_reported = 0u;
-    if (playback_plan.running == 0u && playback_plan.wire.underrun_policy == UMH_UNDERRUN_DISABLE)
-      (void)fpga_link_safe_stop(&fpga_link);
-  }
-  render_fpga_fault_update();
-  system_status_get()->fpga_credit = fpga_link_status(&fpga_link)->fifo_credit;
-  system_status_get()->fpga_depth = fpga_link_status(&fpga_link)->fifo_depth;
-  system_status_get()->frame_count = frame_ring_count(&frame_ring);
-  system_status_get()->frame_free = frame_ring_free(&frame_ring);
-  system_status_get()->device_time = (uint32_t)now_us;
-  system_status_get()->frame_dropped = frame_ring.dropped;
-}
-
-static void render_task(void *argument)
-{
-  umh_output_frame_t *frame;
-  uint64_t now_us;
-  uint8_t render_burst = 0u;
-  uint32_t render_idle_poll_ms = 0u;
-  uint32_t last_credit_yield = 0u;
-  (void)argument;
-  render_task_handle = xTaskGetCurrentTaskHandle();
+  (void)arg;
+  __HAL_RCC_TIM7_CLK_ENABLE();
+  TIM7->PSC = 169;
+  TIM7->DIER = TIM_DIER_UIE;
+  HAL_NVIC_SetPriority(TIM7_IRQn, 5, 0);
+  HAL_NVIC_EnableIRQ(TIM7_IRQn);
+  emitter_init();
+  defaults(&profile);
+  renderer_init(&renderer, &profile.trim);
+  stop_all();
+  xTaskNotifyGive(ops);
   for (;;) {
-    uint32_t loop_start_cycles = DWT->CYCCNT;
-    if (demo_building != 0u) {
-      render_burst = 0u;
-      osDelay(1u);
-      continue;
+    if (atomic_exchange(&completed, false))
+      finish_job();
+    bool stopped = atomic_exchange(&halt, false);
+    if (stopped)
+      stop_all();
+    if (atomic_exchange(&local_cal, false))
+      start_job(CAL_START);
+    uint8_t phase;
+    if (mode != IDLE && !carrier_sync_phase(&phase) && !(job && abort_cal))
+      failure(UNLOCKED);
+    command_t *t = command;
+    if (t) {
+      t->rc = stopped ? BUSY : dispatch(t->req, t->out);
+      if (t->rc == IO_ERROR || (t->rc == UNLOCKED && mode != IDLE))
+        failure(t->rc);
+      command = NULL;
+      wake_comms();
     }
-    if (aperture_mod_owns_output(&aperture_mod) != 0u) {
-      /* The FPGA level FIFO paces the 20 kHz output from its own clock; one
-       * service per millisecond keeps it topped up, so task or USB jitter
-       * never reaches the envelope.  System flags only change on edges. */
-      uint32_t mod_flags;
-      aperture_mod_service(&aperture_mod);
-      mod_flags = (aperture_mod.state == UMH_MOD_RUNNING ? UMH_SYSTEM_PLAYING : 0u) |
-                    ((aperture_mod.underrun_count != 0u &&
-                      aperture_mod.state != UMH_MOD_OFF) ? UMH_SYSTEM_UNDERRUN : 0u);
-      if ((system_status_get()->flags & (UMH_SYSTEM_PLAYING | UMH_SYSTEM_UNDERRUN)) != mod_flags)
-        system_status_modify(UMH_SYSTEM_PLAYING | UMH_SYSTEM_UNDERRUN, mod_flags);
-      now_us = system_time_us();
-      system_status_get()->device_time = (uint32_t)now_us;
-      system_status_get()->frame_count = 0u;
-      system_status_get()->frame_free = 0u;
-      render_burst = 0u;
-      osDelay(1u);
-      continue;
+    uint32_t start = TIM2->CNT, wait = mode == IDLE ? 5000 : 250;
+    service_probe();
+    if (mode == SEQUENCE) {
+      uint32_t due = sequence_tick(start);
+      if (!due)
+        failure(IO_ERROR);
+      else if (due < wait)
+        wait = due;
+    } else if (mode == ENVELOPE) {
+      int rc = envelope_poll();
+      if (rc)
+        failure(rc);
+      wait = 250;
     }
-    if (motion_engine_owns_output(&motion_engine) != 0u) {
-      uint32_t motion_wait_us = 1000u;
-      now_us = system_time_us();
-      (void)motion_engine_service(&motion_engine, &renderer, &fpga_link, now_us,
-                                  &motion_wait_us);
-      if (motion_engine_owns_output(&motion_engine) != 0u) {
-        system_status_set(UMH_SYSTEM_PLAYING);
-        system_status_clear(UMH_SYSTEM_UNDERRUN);
-      } else {
-        system_status_clear(UMH_SYSTEM_PLAYING);
-      }
-      system_status_get()->device_time = (uint32_t)now_us;
-      system_status_get()->frame_count = 0u;
-      system_status_get()->frame_free = 0u;
-      system_status_get()->fpga_credit = fpga_link_status(&fpga_link)->fifo_credit;
-      system_status_get()->fpga_depth = fpga_link_status(&fpga_link)->fifo_depth;
-      if (motion_wait_us == 0u) motion_wait_us = 250u;
-      if (carrier_sync_mode() == UMH_CARRIER_SYNC_FOLLOWER && motion_wait_us > 1000u)
-        motion_wait_us = 1000u;
-      if (motion_wait_us > 50000u) motion_wait_us = 50000u;
-      render_wait_until_us(system_time_us() + (uint64_t)motion_wait_us);
-      render_burst = 0u;
-      continue;
+    if (mode == DIRECT_MODE || mode == SEQUENCE || probing) {
+      int rc = emitter_poll();
+      if (rc)
+        failure(rc);
     }
-    /* Hologram keyframe executor.  It owns the output the same way the motion
-     * engine does, but it never touches the frame ring: it holds its own
-     * 84-channel keyframes and interpolates them here, in the render task. */
-    if (hologram_engine_owns_output(&hologram_engine) != 0u) {
-      uint32_t hologram_wait_us = 1000u;
-      now_us = system_time_us();
-      (void)hologram_engine_service(&hologram_engine, &fpga_link, now_us,
-                                    &hologram_wait_us);
-      if (hologram_engine_owns_output(&hologram_engine) != 0u) {
-        system_status_set(UMH_SYSTEM_PLAYING);
-        system_status_clear(UMH_SYSTEM_UNDERRUN);
-      } else {
-        system_status_clear(UMH_SYSTEM_PLAYING);
-      }
-      system_status_get()->device_time = (uint32_t)now_us;
-      system_status_get()->frame_count = 0u;
-      system_status_get()->frame_free = 0u;
-      system_status_get()->fpga_credit = fpga_link_status(&fpga_link)->fifo_credit;
-      system_status_get()->fpga_depth = fpga_link_status(&fpga_link)->fifo_depth;
-      if (hologram_wait_us == 0u) hologram_wait_us = 250u;
-      if (hologram_wait_us > 50000u) hologram_wait_us = 50000u;
-      render_wait_until_us(now_us + (uint64_t)hologram_wait_us);
-      render_burst = 0u;
-      continue;
+    if (sensing.flags & CONTINUOUS) {
+      if (drain())
+        failure(IO_ERROR);
+      if (wait > 400)
+        wait = 400;
     }
-    now_us = system_time_us();
-    frame = frame_ring_peek_read(&frame_ring);
-    playback_plan_tick(&playback_plan, frame != NULL);
-    if (frame != NULL) {
-      uint64_t due_time_us;
-      uint8_t have_due_time = playback_plan_frame_output_time(&playback_plan, frame->deadline,
-                                                              now_us, &due_time_us);
-      if (have_due_time != 0u && due_time_us <= now_us) {
-        if (fpga_link_status(&fpga_link)->fifo_credit != 0u) {
-          uint32_t t_before = DWT->CYCCNT;
-          uint32_t t_pre = t_before - loop_start_cycles;
-          int submit_result = fpga_link_submit_allow_hold(&fpga_link, frame, 1u);
-          uint32_t t_submit = DWT->CYCCNT - t_before;
-          ++umh_render_profile[0];
-          umh_render_profile[1] += t_pre;
-          if (t_pre > umh_render_profile[2]) umh_render_profile[2] = t_pre;
-          umh_render_profile[3] += t_submit;
-          if (t_submit > umh_render_profile[4]) umh_render_profile[4] = t_submit;
-          umh_render_profile[5] += t_pre + t_submit;
-          if ((t_pre + t_submit) > umh_render_profile[6])
-            umh_render_profile[6] = t_pre + t_submit;
-          /* -1 is the FPGA event builder reporting no credit right now, not a
-           * link failure: keep the frame in the ring and retry after a fresh
-           * status read, without charging a fault. */
-          if (submit_result == -1) {
-            /* The render task may not run uninterrupted for more than two
-             * ticks: the protocol and UI tasks are below it, and a host that
-             * outruns the builder must never be able to starve USB into a
-             * suspend.  Between yields the retry loop still runs at full rate,
-             * so a genuinely transient busy costs no frame cadence. */
-            uint32_t now_tick = xTaskGetTickCount();
-            (void)fpga_link_poll_status(&fpga_link);
-            if ((uint32_t)(now_tick - last_credit_yield) >= 2u) {
-              last_credit_yield = now_tick;
-              osDelay(1u);
-            }
-            continue;
-          }
-          if (submit_result != 0) {
-            ++system_status_get()->fpga_errors;
-            system_status_fault(UMH_FAULT_FPGA_OUTPUT, (uint32_t)(-submit_result), UMH_FAULT_CRITICAL);
-            render_status_tail(now_us);
-            osDelay(1u);
-            continue;
-          }
-          (void)frame_ring_release_read(&frame_ring);
-          playback_plan_frame_submitted(&playback_plan);
-          if (++render_burst >= 16u) {
-            render_burst = 0u;
-            ++umh_render_burst_yields;
-            taskYIELD();
-          }
-          if (frame_ring_count(&frame_ring) == 0u) {
-            int loop_result = playback_plan_prepare_loop(&playback_plan, &frame_ring);
-            if (loop_result < 0) {
-              playback_plan_stop(&playback_plan);
-              system_status_fault(UMH_FAULT_FRAME_RING, playback_plan.loop_iteration, UMH_FAULT_WARNING);
-              (void)fpga_link_safe_stop(&fpga_link);
-            } else if (loop_result == 0 && playback_plan.running != 0u &&
-                       playback_plan.wire.repeat_mode != UMH_PLAN_LOOP_STREAM) {
-              playback_plan_stop(&playback_plan);
-              /* ONCE and HOLD_LAST intentionally leave the last committed
-               * device state active. Only an explicit STOP plan disables output. */
-              if (playback_plan.wire.repeat_mode == UMH_PLAN_STOP)
-                (void)fpga_link_safe_stop(&fpga_link);
-            }
-          }
-          /* The status words only feed the GUI and the diagnostics pages, so
-           * they run on a 1 ms cadence (one pass in five at 4.8 kHz).  The
-           * FPGA fault bits come from the transaction that just completed and
-           * are still checked on every submitted frame. */
-          render_fpga_fault_update();
-          {
-            uint32_t tail_ms = HAL_GetTick();
-            if ((uint32_t)(tail_ms - render_status_ms) >= 1u) {
-              render_status_ms = tail_ms;
-              render_status_tail(now_us);
-            }
-          }
-          /* One pass per frame: wait for the successor's own output time here
-           * instead of returning to the loop top just to discover it is not
-           * due, which cost a second copy of the whole prefix per frame. */
-          {
-            umh_output_frame_t *next = frame_ring_peek_read(&frame_ring);
-            uint64_t next_due_us = 0u;
-            if (next != NULL && playback_plan.running != 0u &&
-                playback_plan_frame_output_time(&playback_plan, next->deadline,
-                                                now_us, &next_due_us) != 0u &&
-                next_due_us > system_time_us())
-              render_wait_until_us(next_due_us);
-          }
-          continue;
-        } else {
-          /* link->status.fifo_credit is sampled from MISO at the start of the
-           * previous SPI transaction, so it is one transaction stale.  Poll
-           * the real credit and retry without dropping into a full 1 ms RTOS
-           * tick: at a 200 Hz trajectory each extra tick would destroy the
-           * frame cadence. */
-          ++umh_render_profile[7];
-          (void)fpga_link_poll_status(&fpga_link);
-          continue;
-        }
-      } else {
-        if (have_due_time == 0u && playback_plan.running != 0u) {
-          playback_plan_stop(&playback_plan);
-          system_status_fault(UMH_FAULT_PLAN_START, (uint32_t)frame->deadline,
-                              UMH_FAULT_CRITICAL);
-          (void)fpga_link_safe_stop(&fpga_link);
-          render_status_tail(now_us);
-          continue;
-        }
-        if (have_due_time != 0u) {
-          render_wait_until_us(due_time_us);
-          render_burst = 0u;
-          continue;
-        }
-        (void)fpga_link_poll_status(&fpga_link);
-        render_burst = 0u;
-        if (playback_plan.running == 0u) {
-          /* Frames left in the ring from a stopped plan cannot become due
-           * again until a host/UI action starts a new plan, and every such
-           * action notifies through render_wake().  Block instead of polling
-           * the whole loop every millisecond. */
-          render_waiting_for_work = 1u;
-          if (frame_ring_count(&frame_ring) == 0u) {
-            render_waiting_for_work = 0u;
-            continue;
-          }
-          if ((fpga_link_status(&fpga_link)->status_flags & FPGA_STATUS_RUNNING) != 0u)
-            (void)ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(8u));
-          else
-            (void)ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
-          render_waiting_for_work = 0u;
-          now_us = system_time_us();
-        } else {
-          osDelay(1u);
-        }
-      }
-    } else {
-      render_burst = 0u;
-      uint32_t poll_ms = HAL_GetTick();
-      if ((uint32_t)(poll_ms - render_idle_poll_ms) >= 8u) {
-        render_idle_poll_ms = poll_ms;
-        (void)fpga_link_poll_status(&fpga_link);
-      }
-      render_waiting_for_work = 1u;
-      if (frame_ring_count(&frame_ring) != 0u) {
-        render_waiting_for_work = 0u;
-        continue;
-      }
-      if (render_task_handle != NULL) {
-        /* A held ONCE/HOLD_LAST image leaves the FPGA running, so the link
-         * still needs a transaction inside its ~30 ms watchdog.  A truly idle
-         * link has nothing to keep alive and waits for render_wake(). */
-        if ((fpga_link_status(&fpga_link)->status_flags & FPGA_STATUS_RUNNING) != 0u)
-          (void)ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(8u));
-        else
-          (void)ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
-      } else {
-        osDelay(8u);
-      }
-      render_waiting_for_work = 0u;
-      now_us = system_time_us();
+    if (start - last_heartbeat >= 10000) {
+      last_heartbeat = start;
+      (void)system_time_us(); // Extend TIM2 even when the host never requests a snapshot.
+      if (!transact(SPI_STATUS, 0, NULL, 0, NULL))
+        failure(IO_ERROR);
     }
-    render_status_tail(now_us);
+    uint32_t elapsed = TIM2->CNT - start;
+    sleep_us(wait > elapsed + 4 ? wait - elapsed : 4);
   }
 }
 
-static void input_task(void *argument)
+static StaticTask_t tcbs[5];
+static StackType_t rt_stack[1024], comm_stack[512], ops_stack[1536], ui_stack[640],
+    idle_stack[configMINIMAL_STACK_SIZE];
+void vApplicationGetIdleTaskMemory(StaticTask_t **t, StackType_t **s, uint32_t *n)
 {
-  TickType_t last_wake = xTaskGetTickCount();
-  (void)argument;
-  for (;;) {
-    input_events_sample();
-    if (ui_task_handle != NULL) (void)xTaskNotifyGive(ui_task_handle);
-    vTaskDelayUntil(&last_wake, pdMS_TO_TICKS(10u));
-  }
+  *t = &tcbs[4];
+  *s = idle_stack;
+  *n = configMINIMAL_STACK_SIZE;
 }
-
-static void ui_task(void *argument)
+void vApplicationStackOverflowHook(TaskHandle_t t, char *name)
 {
-  input_event_t event;
-  uint32_t last_render = 0u;
-  (void)argument;
-  ui_task_handle = xTaskGetCurrentTaskHandle();
-  for (;;) {
-    uint8_t handled = 0u;
-    uint32_t now;
-    while (input_events_poll(&event) != 0u) {
-      device_gui_handle_event(&device_gui, &event);
-      handled = 1u;
-    }
-    now = HAL_GetTick();
-    /* An event is redrawn at once, so key response is still one input scan.
-     * Live values only need a readable refresh rate; the 30 ms page transition
-     * is the one animation that still needs the fast cadence. */
-    if (handled != 0u || (int32_t)(device_gui.transition_until - now) > 0 ||
-        (uint32_t)(now - last_render) >= 120u) {
-      device_gui_render(&device_gui, now);
-      last_render = now;
-    }
-    if ((int32_t)(device_gui.transition_until - now) > 0) osDelay(30u);
-    else (void)ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(120u));
-  }
+  (void)t;
+  (void)name;
+  Error_Handler();
 }
-
-/* The OLED is pushed to the panel from its own task, deliberately not from
- * ui_task.
- *
- * A page transfer is a blocking I2C call, and a panel that stops acknowledging
- * costs one full HAL timeout per page -- up to ~800 ms per refresh.  While the
- * refresh ran in ui_task, that was also 800 ms in which no key event was
- * dispatched. Separate tasks let the UI keep handling keys while the display stalls.
- *
- * oled_ssd1315_refresh() also backs off after repeated failures, and the I2C bus
- * is shared with the EEPROM under its own mutex, so this task cannot corrupt
- * another master's transaction. */
-static void display_task(void *argument)
-{
-  uint32_t last_init_attempt = HAL_GetTick();
-  (void)argument;
-  for (;;) {
-    uint32_t now = HAL_GetTick();
-    if (oled.initialized == 0u) {
-      if (now - last_init_attempt >= 1000u &&
-          (oled.retry_after_ms == 0u || (int32_t)(now - oled.retry_after_ms) >= 0)) {
-        last_init_attempt = now;
-        oled_ssd1315_init(&oled, &hi2c1);
-      }
-    } else if (oled_ssd1315_refresh(&oled) != 0 && oled.retry_after_ms != 0u) {
-      oled.initialized = 0u;
-      last_init_attempt = now;
-      system_status_fault(UMH_FAULT_HAL_INIT, 1u, UMH_FAULT_WARNING);
-    }
-    osDelay(30u);
-  }
-}
-
-static void health_task(void *argument)
-{
-  (void)argument;
-  for (;;) {
-    HAL_GPIO_TogglePin(HEART_GPIO_Port, HEART_Pin);
-    system_status_get()->heartbeat ^= 1u;
-    system_status_get()->uptime_ms = HAL_GetTick();
-    /* One scheduler snapshot per heartbeat.  The CPU shares the SYSTEM page
-     * shows and the ones a debugger reads come from this single 4 Hz sample,
-     * so the render path never walks the task list. */
-    umh_task_stats_update();
-    osDelay(250u);
-  }
-}
-
 void MX_FREERTOS_Init(void)
 {
-  umh_protocol_task_handle = osThreadNew(protocol_task, NULL, &protocol_task_attributes);
-}
-
-static void application_init(void)
-{
-  __HAL_RCC_CCM_CLK_SLEEP_ENABLE();
-  umh_rx_ring_init(&umh_usb_rx_ring);
-  device_profile_init(&device_profile);
-  system_status_init();
-  umh_task_stats_init();
   i2c_bus_init();
-  frame_ring_init(&frame_ring);
-  spatial_renderer_init(&renderer, &device_profile);
-  block_parser_init(&block_parser, &renderer, &frame_ring);
-  aperture_mod_init(&aperture_mod);
-  motion_engine_init(&motion_engine);
-  hologram_engine_init(&hologram_engine);
-  playback_plan_clear(&playback_plan);
-  fpga_link_init(&fpga_link, &hspi1);
-  /* A reboot is a new command epoch.  Always clear a possible output left
-   * behind by the previous MCU life before accepting UI/demo commands. */
-  (void)fpga_link_safe_stop(&fpga_link);
-  /* Establish the FPGA link before accepting UI/demo commands.  Without an
-   * initial status transaction the link retains its optimistic default credit
-   * and a failed SPI slave is only discovered after the first output frame. */
-  if (fpga_link_poll_status(&fpga_link) != 0) {
-    system_status_fault(UMH_FAULT_FPGA_SPI_TIMEOUT, 1u, UMH_FAULT_CRITICAL);
-  }
-  flash_nor_init(&hspi3);
-  {
-    uint8_t flash_id[3];
-    if (flash_nor_read_jedec(flash_id) == FLASH_NOR_OK &&
-        flash_nor_is_present() != 0u)
-      system_status_set(UMH_SYSTEM_FLASH_READY);
-    else
-      system_status_fault(UMH_FAULT_FLASH_IO, 1u, UMH_FAULT_WARNING);
-  }
-  eeprom_profile_init(&eeprom_profile, &hi2c1);
-  {
-    int load_result = eeprom_profile_load(&eeprom_profile);
-    if (load_result == 0) {
-      apply_calibration_from_eeprom();
-    } else if (load_result > 0 && eeprom_profile.present != 0u) {
-      /* Blank but reachable EEPROM: defaults are not an I/O fault. */
-      apply_calibration_from_eeprom();
-      system_status_clear(UMH_SYSTEM_CALIBRATION_VALID);
-    } else {
-      system_status_fault(UMH_FAULT_EEPROM_IO, 1u, UMH_FAULT_WARNING);
-    }
-  }
-  oled_ssd1315_init(&oled, &hi2c1);
-  if (oled.initialized == 0u) system_status_fault(UMH_FAULT_HAL_INIT, 1u, UMH_FAULT_WARNING);
-  input_events_init();
-  device_gui_init(&device_gui, &oled, &device_profile, system_status_get(),
-                  &playback_plan, &fpga_link, &eeprom_profile,
-                  gui_calibration, gui_selftest, gui_demo,
-                  gui_ws2812_set,
-                  demo_engine_count(), NULL);
-  umh_protocol_parser_init(&protocol_parser, protocol_frame_received, NULL);
-  render_timer_init();
-  (void)osThreadNew(render_task, NULL, &render_task_attributes);
-  (void)osThreadNew(ui_task, NULL, &ui_task_attributes);
-  (void)osThreadNew(display_task, NULL, &display_task_attributes);
-  (void)osThreadNew(input_task, NULL, &input_task_attributes);
-  (void)osThreadNew(health_task, NULL, &health_task_attributes);
-  calibration_task_handle = osThreadNew(calibration_task, NULL, &calibration_task_attributes);
-}
-
-void HAL_SPI_TxRxCpltCallback(SPI_HandleTypeDef *hspi)
-{
-  if (hspi != fpga_link.spi) flash_nor_dma_complete(hspi);
-}
-
-void HAL_SPI_RxCpltCallback(SPI_HandleTypeDef *hspi)
-{
-  if (hspi != fpga_link.spi) flash_nor_dma_complete(hspi);
-}
-
-void HAL_SPI_ErrorCallback(SPI_HandleTypeDef *hspi)
-{
-  if (hspi == fpga_link.spi) {
-    system_status_get()->fpga_errors++;
-    system_status_fault(UMH_FAULT_FPGA_SPI_DMA, HAL_SPI_GetError(hspi), UMH_FAULT_CRITICAL);
-  } else {
-    flash_nor_dma_error(hspi);
-  }
+  rt = xTaskCreateStatic(rt_engine, "rt_engine", 1024, NULL, 4, rt_stack, &tcbs[0]);
+  comms = xTaskCreateStatic(comms_task, "comms", 512, NULL, 3, comm_stack, &tcbs[1]);
+  ops = xTaskCreateStatic(sys_ops, "sys_ops", 1536, NULL, 2, ops_stack, &tcbs[2]);
+  xTaskCreateStatic(ui_task, "ui", 640, NULL, 1, ui_stack, &tcbs[3]);
 }

@@ -1,8 +1,9 @@
 #include "carrier_sync_tracker.h"
 #include <string.h>
 
-#define PHASE_NUM_PER_TICK 2684355u
-#define PHASE_DEN_PER_STEP (85u * 131072u)
+// 256 slots per 1062.5 timer ticks, with guard bits for drift prediction.
+#define PHASE_NUM_PER_TICK (512u * 4096u)
+#define PHASE_DEN_PER_STEP (2125u * 4096u)
 #define PHASE_NUM_PER_TURN (256u * PHASE_DEN_PER_STEP)
 #define MAX_ERROR_TICKS 64
 #define MAX_EDGE_GAP 4u
@@ -96,8 +97,7 @@ void carrier_tracker_edge(umh_carrier_tracker_t *tracker, uint16_t ticks, uint32
   tracker->last_ticks = ticks;
   tracker->last_us = now_us;
 
-  /* 64 MHz * DDS step / (42.5 MHz * 2^24) = 2684355 / (85 * 2^17).
-     Retain the exact fractional phase across edges, even over many turns. */
+
   tracker->phase_numerator = phase_add(tracker->phase_numerator, error * (int32_t)PHASE_NUM_PER_TICK);
   sample_q16 = error * 65536 / (int32_t)periods;
   if (tracker->consecutive < UMH_CARRIER_SYNC_ACQUIRE_PERIODS) {

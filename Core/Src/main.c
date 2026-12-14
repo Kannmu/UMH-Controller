@@ -18,11 +18,12 @@
 /* USER CODE END Header */
 /* Includes ------------------------------------------------------------------*/
 #include "main.h"
-#include "cmsis_os.h"
+#include "FreeRTOS.h"
+#include "task.h"
 #include "cordic.h"
 #include "crc.h"
 #include "dma.h"
-#include "fmac.h"
+
 #include "i2c.h"
 #include "spi.h"
 #include "usb_device.h"
@@ -99,20 +100,20 @@ int main(void)
   MX_DMA_Init();
   MX_CORDIC_Init();
   MX_CRC_Init();
-  MX_FMAC_Init();
+
   MX_I2C1_Init();
   MX_SPI1_Init();
-  MX_SPI3_Init();
+
   /* USER CODE BEGIN 2 */
 
   /* USER CODE END 2 */
 
   /* Init scheduler */
-  osKernelInitialize();  /* Call init function for freertos objects (in cmsis_os2.c) */
+  system_time_init();
   MX_FREERTOS_Init();
 
   /* Start scheduler */
-  osKernelStart();
+  vTaskStartScheduler();
 
   /* We should never get here as control is now taken by the scheduler */
 
@@ -231,8 +232,7 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)
 void Error_Handler(void)
 {
   /* USER CODE BEGIN Error_Handler_Debug */
-  /* Preserve the failure reason in the device status snapshot. */
-  system_status_fault(UMH_FAULT_HAL_INIT, HAL_GetTick(), UMH_FAULT_CRITICAL);
+
   __disable_irq();
   while (1)
   {

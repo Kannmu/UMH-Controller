@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<BaliProject version="3.2" title="UMH_8" device="LCMXO2-2000HC-4MG132C" default_implementation="impl">
+    <Options/>
+    <Implementation title="impl" dir="impl" description="impl" synthesis="lse" default_strategy="Strategy1">
+        <Options/>
+        <Source name="UMH_8.lpf" type="Logic Preference" type_short="LPF">
+            <Options/>
+        </Source>
+        <Source name="src/umh_fpga_top.v" type="Verilog HDL" type_short="VERILOG">
+            <Options top="umh_fpga_top"/>
+        </Source>
+        <Source name="src/fpga_pll_clk.v" type="Verilog HDL" type_short="VERILOG"><Options/></Source>
+        <Source name="src/fpga_spi_slave.v" type="Verilog HDL" type_short="VERILOG"><Options/></Source>
+        <Source name="src/fpga_tx_synth.v" type="Verilog HDL" type_short="VERILOG"><Options/></Source>
+        <Source name="src/fpga_mic_fe.v" type="Verilog HDL" type_short="VERILOG"><Options/></Source>
+        <Source name="src/fpga_ws2812.v" type="Verilog HDL" type_short="VERILOG"><Options/></Source>
+    </Implementation>
+    <Strategy name="Strategy1" file="UMH_81.sty"/>
+</BaliProject>

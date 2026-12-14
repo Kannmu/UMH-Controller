@@ -101,3 +101,9 @@ FPGA/program_*.log
 Utiles/bench/
 
 *__pycache__/
+
+FPGA/impl/
+FPGA/*.log
+FPGA/*.xml
+FPGA/.setting*
+FPGA/*.dir/

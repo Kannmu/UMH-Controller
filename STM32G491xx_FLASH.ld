@@ -56,8 +56,8 @@ ENTRY(Reset_Handler)
 _estack = ORIGIN(RAM) + LENGTH(RAM);    /* end of RAM */
 _sstack = _estack - _Min_Stack_Size;
 /* Generate a link error if heap and stack don't fit into RAM */
-_Min_Heap_Size = 0x200;      /* required amount of heap  */
-_Min_Stack_Size = 0x400; /* required amount of stack */
+_Min_Heap_Size = 0x0;      /* required amount of heap  */
+_Min_Stack_Size = 0x800; /* required amount of stack */
 ASSERT(_estack <= 0x20018000, "RAM must stop at 0x20018000: 0x20018000..0x2001BFFF aliases CCM SRAM")
 
 /* RAM must stop at 96K: 0x20018000..0x2001BFFF aliases the CCM SRAM used by .ccmram below. */
@@ -106,14 +106,14 @@ SECTIONS
     . = ALIGN(4);
   } >FLASH
 
-  .ARM.extab : /* Keep this output section writable-syntax compatible with GCC 10. */
+  .ARM.extab (READONLY) :
   {
     . = ALIGN(4);
     *(.ARM.extab* .gnu.linkonce.armextab.*)
     . = ALIGN(4);
   } >FLASH
 
-  .ARM : /* Keep this output section writable-syntax compatible with GCC 10. */
+  .ARM (READONLY) :
   {
     . = ALIGN(4);
     __exidx_start = .;
@@ -122,7 +122,7 @@ SECTIONS
     . = ALIGN(4);
   } >FLASH
 
-  .preinit_array : /* Keep this output section writable-syntax compatible with GCC 10. */
+  .preinit_array (READONLY) :
   {
     . = ALIGN(4);
     PROVIDE_HIDDEN (__preinit_array_start = .);
@@ -131,7 +131,7 @@ SECTIONS
     . = ALIGN(4);
   } >FLASH
 
-  .init_array : /* Keep this output section writable-syntax compatible with GCC 10. */
+  .init_array (READONLY) :
   {
     . = ALIGN(4);
     PROVIDE_HIDDEN (__init_array_start = .);
@@ -141,7 +141,7 @@ SECTIONS
     . = ALIGN(4);
   } >FLASH
 
-  .fini_array : /* Keep this output section writable-syntax compatible with GCC 10. */
+  .fini_array (READONLY) :
   {
     . = ALIGN(4);
     PROVIDE_HIDDEN (__fini_array_start = .);

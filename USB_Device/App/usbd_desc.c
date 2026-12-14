@@ -66,9 +66,9 @@
 #define USBD_LANGID_STRING     1033
 #define USBD_MANUFACTURER_STRING     "UMH"
 #define USBD_PID     22336
-#define USBD_PRODUCT_STRING     "UMH Speaker"
-#define USBD_CONFIGURATION_STRING     "CDC + Audio"
-#define USBD_INTERFACE_STRING     "UMH Audio"
+#define USBD_PRODUCT_STRING     "UMH-84 v8"
+#define USBD_CONFIGURATION_STRING     "CDC ACM"
+#define USBD_INTERFACE_STRING     "UMH CDC"
 
 /* USER CODE BEGIN PRIVATE_DEFINES */
 
@@ -150,16 +150,16 @@ __ALIGN_BEGIN uint8_t USBD_CDC_DeviceDesc[USB_LEN_DEV_DESC] __ALIGN_END =
   USB_DESC_TYPE_DEVICE,       /*bDescriptorType*/
   0x00,                       /*bcdUSB */
   0x02,
-  0xEF,                       /*bDeviceClass: IAD composite*/
+  0x02,                       /* CDC */
   0x02,                       /*bDeviceSubClass*/
-  0x01,                       /*bDeviceProtocol: IAD*/
+  0x00,                       /*bDeviceProtocol*/
   USB_MAX_EP0_SIZE,           /*bMaxPacketSize*/
   LOBYTE(USBD_VID),           /*idVendor*/
   HIBYTE(USBD_VID),           /*idVendor*/
   LOBYTE(USBD_PID),           /*idProduct*/
   HIBYTE(USBD_PID),           /*idProduct*/
-  0x00,                       /*bcdDevice rel. 3.00 (CDC + UAC1)*/
-  0x03,
+  0x00,                       /*bcdDevice rel. 8.00*/
+  0x08,
   USBD_IDX_MFC_STR,           /*Index of manufacturer  string*/
   USBD_IDX_PRODUCT_STR,       /*Index of product string*/
   USBD_IDX_SERIAL_STR,        /*Index of serial number string*/
@@ -393,4 +393,3 @@ static void IntToUnicode(uint32_t value, uint8_t * pbuf, uint8_t len)
 /**
   * @}
   */
-

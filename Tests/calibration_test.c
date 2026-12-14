@@ -1,0 +1,105 @@
+#include "us_calibration.h"
+#include "cordic.h"
+#include "umh_utils.h"
+#include <assert.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <math.h>
+#include <string.h>
+
+arena_t arena;
+static unsigned commits, errors, probes;
+static bool silent, abort_job;
+void fault(uint32_t f)
+{
+  errors |= f;
+}
+bool cancelled(void)
+{
+  return abort_job;
+}
+bool profile_commit(profile_t *p, const trims_t *t)
+{
+  p->trim = *t;
+  p->generation++;
+  commits++;
+  return true;
+}
+int umh_cordic_sincos_batch(const float *a, float *s, float *c, uint32_t n)
+{
+  for (unsigned i = 0; i < n; i++) {
+    float x = a[i];
+    s[i] = sinf(x);
+    c[i] = cosf(x);
+  }
+  return 0;
+}
+int umh_cordic_phase_batch(const float *x, const float *y, float *a, uint32_t n)
+{
+  for (unsigned i = 0; i < n; i++)
+    a[i] = atan2f(y[i], x[i]);
+  return 0;
+}
+int umh_cordic_phase8_batch(const float *x, const float *y, uint8_t *a, uint32_t n)
+{
+  for (unsigned i = 0; i < n; i++)
+    a[i] = lroundf(atan2f(y[i], x[i]) * 256 / UMH_TWO_PI);
+  return 0;
+}
+// A parallel reflector 120 mm above the transducer faces. Microphone phasors
+// differ, odd/even emitters have opposite errors, channel 7 has no response.
+int measure(const field_t *f, const sense_t *s, uint32_t burst)
+{
+  static const float mx[] = {-43.305f, 43.298f, 0, -.004f}, my[] = {24.994f, 24.994f, 0, -49.994f};
+  int16_t *iq = arena.solver.capture.iq;
+  assert(s->flags == 0 && s->count <= 64 && burst >= 25 * (s->start + s->count * s->width));
+  probes++;
+  memset(iq, 0, sizeof arena.solver.capture.iq);
+  if (silent)
+    return 0;
+  for (unsigned m = 0; m < 4; m++)
+    for (unsigned ch = 0; ch < CHANNELS; ch++) {
+      if (!f->ch[ch].level || ch == 7)
+        continue;
+      position_t p = device.coordinates[ch];
+      float dx = .001f * p.x_um - mx[m], dy = .001f * p.y_um - my[m];
+      float d = sqrtf(dx * dx + dy * dy + 247.f * 247.f);
+      float angle =
+          UMH_TWO_PI * (d / 8.575f + f->ch[ch].phase / 256.f) + m * .35f + ((ch & 1) ? .45f : -.45f);
+      float onset = d / .343f + 95.f;
+      for (unsigned g = 0; g < s->count; g++) {
+        float t = 25.f * (s->start + g * s->step);
+        float a = f->ch[ch].level * 2.f * fminf(1.f, fmaxf(0.f, .5f + (t - onset) / 35.f));
+        iq[8 * g + m] += lroundf(a * cosf(angle));
+        iq[8 * g + m + 4] += lroundf(a * sinf(angle));
+      }
+    }
+  return 0;
+}
+int main(void)
+{
+  profile_t p = {0};
+  cal_status_t c = {0};
+  us_calibration_run(&p, &c);
+  printf("Synthetic mirror: %.2f mm, %.2f deg, %.2f dB, %u probes, flags=%u\n", c.distance_mm, c.rms_deg,
+         c.gain_db, probes, c.quality);
+  assert(c.state == US_CAL_OK && commits == 1 && !errors && probes == 1648);
+  assert(fabsf(c.distance_mm - 120) < 2 && c.rms_deg < 5 && c.gain_db > 0);
+  assert(c.dead == 1 && c.bad[0] == 128 && !p.trim.ch[7].enabled);
+  for (unsigned i = 0; i < CHANNELS; i++)
+    if (i != 7) {
+      assert(p.trim.ch[i].enabled && c.amplitude[i] > 100);
+      assert(abs((int8_t)p.trim.ch[i].phase - ((i & 1) ? -18 : 18)) < 6);
+    }
+  silent = true;
+  c = (cal_status_t){0};
+  us_calibration_run(&p, &c);
+  assert(c.state == US_CAL_FAIL && (c.quality & CAL_Q_GEOM) && commits == 1 && (errors & FAULT_CAL));
+  silent = false;
+  abort_job = true;
+  c = (cal_status_t){0};
+  us_calibration_run(&p, &c);
+  assert(c.state == US_CAL_FAIL && commits == 1);
+  puts("PASS mirror fit, focus, bad channel, weak echo and cancellation");
+  return 0;
+}
