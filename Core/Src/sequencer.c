@@ -11,7 +11,7 @@ typedef struct {
 } bank_t;
 static CCM struct {
   bank_t live, next;
-  uint32_t due, last, loops, ease;
+  uint32_t due, remainder, last, loops, ease;
   // Q32 fractional steps avoid a stalled trajectory late in a long image.
   uint64_t segment;
   float rate, goal;
@@ -162,9 +162,11 @@ static float blend(float a, float b, float t)
 {
   return a + (b - a) * t;
 }
-static void aperture(int j, float t)
+// Use the high 16 fractional bits directly. Products fit in a signed
+// 32-bit word. Half-way phase offsets round away from zero.
+static void aperture(int j, unsigned t)
 {
-  field_t raw;
+  field_t *raw = &target.field;
   const uint8_t *a = at(j), *b = at(j + 1);
   unsigned step = seq.live.cfg.kind == RAW ? 2 : 1;
   bool uniform = true;
@@ -174,13 +176,14 @@ static void aperture(int j, float t)
         uniform = false;
         break;
       }
-  uint8_t common = step == 1 ? 128 : blend(a[1], b[1], t) + 0.5f;
+  uint8_t common = step == 1 ? 128 : a[1] + (((b[1] - a[1]) * (int)t + 32768) >> 16);
   for (unsigned i = 0; i < CHANNELS; i++, a += step, b += step) {
     int delta = (int8_t)(*b - *a);
-    raw.ch[i].phase = *a + (int)(delta * t + (delta < 0 ? -0.5f : 0.5f));
-    raw.ch[i].level = uniform ? common : blend(a[1], b[1], t) + 0.5f;
+    raw->ch[i].phase = *a + ((delta * (int)t + 32768 - (delta < 0)) >> 16);
+    raw->ch[i].level = uniform ? common : a[1] + (((b[1] - a[1]) * (int)t + 32768) >> 16);
   }
-  apply_raw(&raw, seq.live.cfg.options & CALIBRATED);
+  if (seq.live.cfg.options & CALIBRATED)
+    calibrate_field();
 }
 static void limit(float v[3], float max)
 {
@@ -261,19 +264,33 @@ static bool spatial(int j, float t, float dt)
 uint32_t sequence_tick(uint32_t now)
 {
   if (!seq.playing)
-    return UINT32_MAX;
+    return emitter_poll() ? 0 : UINT32_MAX;
   sequence_t c = seq.live.cfg;
   if (seq.first) {
     seq.due = seq.last = now;
+    seq.remainder = 0;
     seq.first = false;
   }
   if ((int32_t)(seq.due - now) > 0)
-    return seq.due - now;
-  uint32_t period = (1000000u + c.hz / 2) / c.hz, dt = now - seq.last, late = (now - seq.due) / period;
+    return emitter_poll() ? 0 : seq.due - now;
+  // Keep deadlines on floor(tick * 1 MHz / hz), independent of wake-up
+  // jitter. A whole number of seconds always contains exactly hz ticks/s.
+  uint32_t dt = now - seq.last;
   seq.last = now;
-  seq.due += (1 + late) * period;
-  if (late)
-    missed_frames(late);
+  uint32_t behind = now - seq.due;
+  if (behind >= 1000000u / c.hz) {
+    uint64_t ticks = ((uint64_t)behind + 1) * c.hz - 1 - seq.remainder;
+    unsigned late = ticks / 1000000u;
+    if (late) {
+      uint64_t advance = (uint64_t)late * 1000000u + seq.remainder;
+      seq.due += advance / c.hz;
+      seq.remainder = advance % c.hz;
+      missed_frames(late);
+    }
+  }
+  seq.remainder += 1000000u;
+  seq.due += seq.remainder / c.hz;
+  seq.remainder %= c.hz;
   if (seq.ease) {
     unsigned d = dt > seq.ease ? seq.ease : dt;
     seq.rate = blend(seq.rate, seq.goal, (float)d / seq.ease);
@@ -297,12 +314,12 @@ uint32_t sequence_tick(uint32_t now)
       seq.loops += wraps;
   }
   int j = seq.segment >> 32;
-  float t = c.interpolation == STEP ? 0 : (uint32_t)seq.segment * (1.f / 4294967296.f);
+  uint32_t fraction = c.interpolation == STEP ? 0 : (uint32_t)seq.segment;
   if (c.kind == SPACE) {
-    if (!spatial(j, t, dt * 1e-6f))
+    if (!spatial(j, fraction * (1.f / 4294967296.f), dt * 1e-6f))
       return 0;
   } else
-    aperture(j, t);
+    aperture(j, fraction >> 16);
   if (emit(false))
     return 0;
   return seq.due - now;

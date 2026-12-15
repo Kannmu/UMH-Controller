@@ -69,17 +69,14 @@ static void keys(void)
 static void load(void)
 {
   static uint32_t last, previous;
-  TaskStatus_t tasks[5];
-  uint32_t now = 0;
-  unsigned n = uxTaskGetSystemState(tasks, 5, &now);
-  for (unsigned i = 0; i < n; i++)
-    if (tasks[i].uxCurrentPriority == 0) {
-      uint32_t idle = tasks[i].ulRunTimeCounter;
-      if (now != last)
-        publish_load(1000 - (uint64_t)(idle - previous) * 1000 / (now - last));
-      previous = idle;
-      last = now;
-    }
+  // Reading the idle counter is constant time. Enumerating tasks scans
+  // stack fill patterns with scheduling suspended, delaying TIM7 dispatch.
+  uint32_t now = TIM2->CNT, idle = ulTaskGetIdleRunTimeCounter();
+  uint32_t elapsed = now - last, free = idle - previous;
+  if (elapsed)
+    publish_load(free < elapsed ? 1000 - (uint64_t)free * 1000 / elapsed : 0);
+  previous = idle;
+  last = now;
 }
 void ui_task(void *unused)
 {

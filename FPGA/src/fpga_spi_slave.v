@@ -46,7 +46,9 @@ module fpga_spi_slave(
     reg allowed, invalid = 0, aperture_valid = 0;
     wire valid = allowed && ((op == 6 && pos >= 5) ||
                  (expected != 0 && pos == expected));
-    assign commit = finish && valid;
+    // Loss of the link revokes the whole session. Only TX_STOP may
+    // re-arm it, even when SCK stalled in the middle of an old frame.
+    assign commit = finish && valid && (!timeout || op == 4);
     reg [23:0] rgb;
     always @(posedge clk) begin
         select_n <= {select_n[3:0],cs};
@@ -58,7 +60,7 @@ module fpga_spi_slave(
         if (start) begin
             pos <= 0;
             allowed <= 0;
-            reply <= {pads,ticks,accepted,ready,4'b0,invalid,fill};
+            reply <= {pads,ticks,accepted,ready,3'b0,timeout,invalid,fill};
             next_byte <= status;
         end
         if (rx) begin

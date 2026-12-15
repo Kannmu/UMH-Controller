@@ -6,17 +6,17 @@
 #include <string.h>
 #include <stdatomic.h>
 
-#define STREAM_SLOTS 4u
-static packet_t request, response, stream[STREAM_SLOTS];
+#define STREAM_SLOTS 8u
+static packet_t request, response;
+static stream_packet_t stream[STREAM_SLOTS];
 static atomic_uint wr, rd, session;
 static unsigned tags[STREAM_SLOTS];
-packet_t *stream_reserve(void)
+stream_packet_t *stream_reserve(void)
 {
   return wr - rd < STREAM_SLOTS ? &stream[wr % STREAM_SLOTS] : NULL;
 }
-void stream_publish(packet_t *p)
+void stream_publish(void)
 {
-  (void)p;
   tags[wr % STREAM_SLOTS] = session;
   wr++;
   wake_comms();
@@ -32,7 +32,6 @@ void stream_reset(void)
 static unsigned used;
 static bool complete_frame(void)
 {
-
   const uint8_t *p;
   for (;;) {
     taskENTER_CRITICAL();
@@ -50,10 +49,6 @@ static bool complete_frame(void)
       return true;
     }
   }
-}
-static bool send_packet(packet_t *p)
-{
-  return usb_send((uint8_t *)p, sizeof(header_t) + p->h.bytes);
 }
 void comms_task(void *unused)
 {
@@ -76,7 +71,7 @@ void comms_task(void *unused)
       }
       response_tx = false;
       if (reply) {
-        if (send_packet(&response)) {
+        if (usb_send((uint8_t *)&response, sizeof(header_t) + response.h.bytes)) {
           reply = false;
           response_tx = true;
         }
@@ -85,7 +80,8 @@ void comms_task(void *unused)
           rd++;
           continue;
         }
-        stream_tx = send_packet(&stream[rd % STREAM_SLOTS]);
+        stream_packet_t *p = &stream[rd % STREAM_SLOTS];
+        stream_tx = usb_send((uint8_t *)p, sizeof(header_t) + p->h.bytes);
       }
     }
     if (!reply && !response_tx && (pending ? envelope_room(request.h.bytes) : complete_frame())) {

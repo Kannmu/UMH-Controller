@@ -60,13 +60,22 @@ void comms_task(void *unused);
 int route(const packet_t *req, packet_t *reply);
 void wake_comms(void);
 void wake_comms_isr(void);
-packet_t *stream_reserve(void);
-void stream_publish(packet_t *p);
+// A burst of 12 + 320 bytes at 42.5 MHz occupies 62.5 us on the wire.
+// The DMA status prefix and the final USB metadata share their 12 bytes.
+typedef struct {
+  header_t h;
+  stream_t info;
+  uint8_t samples[320];
+} stream_packet_t;
+WIRE_SIZE(stream_packet_t, 344);
+stream_packet_t *stream_reserve(void);
+void stream_publish(void);
 void stream_reset(void);
 void us_calibration_run(profile_t *p, cal_status_t *status);
 int measure(const field_t *f, const sense_t *s, uint32_t burst_us);
 unsigned ramp_step(void);
 void output_options(unsigned gain, bool linear);
+void calibrate_field(void);
 void apply_raw(const field_t *raw, bool calibrated);
 void missed_frames(uint32_t n);
 

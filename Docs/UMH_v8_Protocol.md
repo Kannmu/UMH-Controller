@@ -43,7 +43,7 @@ stop = command(0x03, 4)
 
 - 描述符依次为 `model[8]` ASCII 零填充、`version, channels` 两个 u16、`carrier_hz, timebase_hz, sound_speed_um_per_s, arena_bytes, generation` 五个 u32、`coordinates[84]`。每个坐标为三个 i32，单位 µm。代数为 0 表示尚未加载有效副本。
 - 状态依次为 `now_us, faults, generation, missed` 四个 u32、`fifo, load_permille` 两个 u16、`mode, link, ready, sense, role, locked, cal_state, progress` 八个 u8。`now_us` 是 TIM2 的低 32 位。`missed` 为漏过的序列更新时间点。`fifo` 为硬件电平数，`ready` 为可读麦克风帧数。`mode` 依次为 0 空闲、1 直通、2 序列、3 包络、4 自校准。`sense` 位 7 表示已配置，低两位是传感 flags。`role` 同同步模式，`locked` 表示当前允许发射。`link` 见 SPI 状态。
-- `faults` 为上电以来的锁存位。位 0–7 依次为 SPI 错误、同步失锁、EEPROM 无有效记录或读写失败、校准失败、调度漏帧、采集溢出、包络欠载、OLED 传输异常。
+- `faults` 为上电以来的锁存位。位 0–7 依次为 SPI 错误或硬件看门狗超时、同步失锁、EEPROM 无有效记录或读写失败、校准失败、调度漏帧、采集溢出、包络欠载、OLED 传输异常。
 - `SYNC_SET.mode` 为 0 捕获、1 跟随、2 源。`trim` 为源或跟随模式的 1/256 周期相位微调。PA9 同时只能归一个定时器。TIM1 源输出 1 kHz 开漏参考，跟随器捕获下降沿，在 32 个有效周期后锁定，超过 4500 µs 无合格边沿则失锁停发。失锁后重发 `SYNC_SET` 重新捕获。级联需校准各板初始相位。
 - `sync_t` 前 16 B 是 `device_time_us:u64, edge_tick_us:u32, flags:u32`。flags 位 0–3 为捕获有效、本次有新边沿、过捕获、PA9 高。后 16 B 是 `mode, flags, trim, applied_phase` 各 u8，随后 `drift_ppb:i32, last_edge_age_us:u32, losses:u32`。flags 位 0 为跟踪中，位 1 为失锁锁存。无边沿时年龄为 `FFFFFFFF`。
 
@@ -77,7 +77,7 @@ stop = command(0x03, 4)
 | 2 SPACE | 1–8 | `source_t[count]`，复权重相加后限幅 |
 | 3 PLANE | 0 | 空，仅 `ENV_BEGIN` 可用，校准平面波 |
 
-`sequence_t` 为 24 B。依次为 `kind,options,interpolation,kernel` 各 u8、`count,hz` 两个 u16、`loops,step_us,max_speed,max_accel` 四个 u32。`count` 为节点数。`hz` 为 1–10000 的请求更新率，`step_us` 为 25–1000000000 的节点间隔。实际可用更新率取决于源数和收发带宽，监测 `missed`。`loops=0` 无限，速度 µm/s 与加速度 µm/s² 为零时不限制。位 3 `KEEP_PHASE` 在热替换时保留归一化进度，位 4 `HOLD_LAST` 使末段保持末节点，有限循环结束后保持输出。否则插值回起点，有限循环结束后淡出。
+`sequence_t` 为 24 B。依次为 `kind,options,interpolation,kernel` 各 u8、`count,hz` 两个 u16、`loops,step_us,max_speed,max_accel` 四个 u32。`count` 为节点数。`hz` 为 1–10000 的请求更新率，`step_us` 为 25–1000000000 的节点间隔。更新时刻为 `floor(k × 1000000 / hz)` µs，保留周期余数。实际可用更新率取决于源数、斜坡期间的整帧开销和收发带宽，监测 `missed`。`loops=0` 无限，速度 µm/s 与加速度 µm/s² 为零时不限制。位 3 `KEEP_PHASE` 在热替换时保留归一化进度，位 4 `HOLD_LAST` 使末段保持末节点，有限循环结束后保持输出。否则插值回起点，有限循环结束后淡出。
 
 - SPACE 紧跟 1–8 个 `source_t`，其中坐标为局部偏移，amp 为相对幅度，phase 为相对相位。Arena 每步 `node_t` 为 `position_t` 12 B、`amp:u8`、`rgb_t` 共 16 B。插值 0 跳变、1 线性、2 Catmull-Rom。速度与加速度限制作用于变换后的轨迹中心。
 - RAW 和 PHASE 令 kernel、速度、加速度和 COLOR 位均为 0，无源核。Arena 每步分别为 168 B 或 84 B。PHASE 序列用统一电平 128。插值 0 保持、1 最短圆弧相位与线性电平，半圈相位差取 −128。
@@ -97,7 +97,7 @@ stop = command(0x03, 4)
 
 - I/Q 每帧 16 B，八个 i16，顺序 `I0 I1 I2 I3 Q0 Q1 Q2 Q3`。密度每帧 8 B，四个 i16，顺序 `D0 D1 D2 D3`。每路每周期 100 次 ±1 累加，绝对值上限 `100×width`。通道 0、1 对应 data_0 的高、低半周期，2、3 对应 data_1。开机等待约 10.24 ms 后以 200 kHz 预热，约 30.72 ms 切入 4 MHz。`link` 位 4 未置位时返回 `NOT_READY`。
 - `stream_t` 为 `first:u32, time_us:u32, count:u8, flags:u8, width:u8, overflow:u8`。first 与帧头 seq 相同，按本次会话已出队帧数从零累加。time_us 是 SPI 读事务开始时的 FPGA 1 MHz 计数，约 71.6 分钟回绕。采样间距固定为 `25×width` µs。时间戳表示读出快照，不能据此推断绝对首样点时间。
-- I/Q 环深 64 帧，密度环深 128 帧。满时保留旧帧、丢弃新帧并锁存 overflow，需重新启动采集清除。溢出后 first 无法表示丢失的样点数。width=1 时纯数据为 640 或 320 kB/s，需为 USB 帧头、控制通信及反向流量保留带宽。
+- I/Q 环深 64 帧，密度环深 128 帧。满时保留旧帧、丢弃新帧并锁存 overflow，需重新启动采集清除。溢出后 first 无法表示丢失的样点数。上行以约 400 µs 为组包目标，单包最多 320 B 采样数据，即 20 帧 I/Q 或 40 帧基带。主机停读可能造成驱动缓冲丢字节。若出现帧失步、序号跳变或 overflow，请标记数据中断，停止采集、排空接收队列再重新开流。width=1 时纯数据为 640 或 320 kB/s，需为 USB 帧头、控制通信及反向流量保留带宽。
 
 ## 校准与 EEPROM
 
@@ -114,7 +114,7 @@ stop = command(0x03, 4)
 
 ## 内部 SPI1
 
-Mode 0，42.5 MHz，MSB first，CS 低覆盖整笔事务，事务间保留至少 8 个 64 MHz 周期。命令为 `op:u8, flags:u8, seq:u16`，数据从字节 4 起，短帧补零到 12 B。MISO 起始 12 B 为 `08, link, fill_lo, fill_hi, ready, accepted:u16, time_us:u32, pads`。fill 使用 11 位以区分 0 与 1024，fill_hi 位 3 为上次帧格式错误。accepted 是前次已接纳的命令序号。pads 低两位只读保留焊盘电平。link 位 0–7 依次为构建信用、运行、公共电平模式、PLL LOCK、麦克风唤醒、麦克风溢出、门控完成、包络欠载。
+Mode 0，42.5 MHz，MSB first，CS 低覆盖整笔事务，事务间保留至少 8 个 64 MHz 周期。命令为 `op:u8, flags:u8, seq:u16`，数据从字节 4 起，短帧补零到 12 B。MISO 起始 12 B 为 `08, link, fill_lo, fill_hi, ready, accepted:u16, time_us:u32, pads`。fill 使用 11 位以区分 0 与 1024，fill_hi 位 3 为上次帧格式错误，位 4 为看门狗超时锁存。超时后只有完整 `TX_STOP` 可以重新建立会话，旧帧、心跳和其他命令均不能解锁。MCU 在失联后清空输出缓存并停止采集，须由主机重新启动。accepted 是前次已接纳的命令序号。pads 低两位只读保留焊盘电平。link 位 0–7 依次为构建信用、运行、公共电平模式、PLL LOCK、麦克风唤醒、麦克风溢出、门控完成、包络欠载。
 
 | op | flags | MOSI 数据 |
 |---|---|---|

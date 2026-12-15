@@ -64,7 +64,10 @@ static bool exchange_frame(uint8_t op, uint8_t flags, unsigned bytes, uint8_t *d
     synced = false;
     return false;
   }
-  bool ok = !synced || (!(p[3] & 8) && (p[5] | (p[6] << 8)) == prev);
+  // TX_STOP also starts a new link session after watchdog expiry. In
+  // that case the old command sequence has already been discarded.
+  bool confirmed = !(p[3] & 8) && (p[5] | (p[6] << 8)) == prev;
+  bool ok = (p[3] & 0x10) ? op == TX_STOP : !synced || confirmed;
   synced = true;
   link_status.flags = p[1];
   link_status.fill = p[2] | ((p[3] & 7) << 8);

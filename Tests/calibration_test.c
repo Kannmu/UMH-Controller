@@ -76,8 +76,43 @@ int measure(const field_t *f, const sense_t *s, uint32_t burst)
     }
   return 0;
 }
+static void test_renderer(void)
+{
+  renderer_t r;
+  trims_t trim = {0};
+  for (unsigned i = 0; i < CHANNELS; i++)
+    trim.ch[i] = (trim_t){3 * i, 255 - i, i != 7};
+  renderer_init(&r, &trim);
+  field_t out;
+  source_t src[SOURCES];
+  for (int i = 0; i < SOURCES; i++)
+    src[i] = (source_t){{1000 * (i - 1), 2300 * i, 80200 + i * 300}, 24 + i, 17 * i, 0};
+  const double turn = 2 * acos(-1.0);
+  for (unsigned n = 1; n <= SOURCES; n++) {
+    memset(&out, 255, sizeof out);
+    assert(render(&r, src, n, &out));
+    for (unsigned i = 0; i < CHANNELS; i++) {
+      position_t p = device.coordinates[i];
+      trim_t t = trim.ch[i];
+      double x = 0, y = 0;
+      for (unsigned j = 0; j < n; j++) {
+        double dx = src[j].p.x_um - p.x_um, dy = src[j].p.y_um - p.y_um;
+        double dz = src[j].p.z_um - p.z_um;
+        double theta = turn * ((src[j].phase + t.phase) / 256.0 - sqrt(dx*dx + dy*dy + dz*dz) / 8575);
+        x += src[j].amp * cos(theta);
+        y += src[j].amp * sin(theta);
+      }
+      double level = fmin(128, hypot(x,y) * t.gain / 255) * t.enabled;
+      assert(fabs(level - out.ch[i].level) < 1);
+      if (level > 3)
+        assert(fabs(remainder(out.ch[i].phase - atan2(y,x) * 256 / turn, 256)) < 2);
+    }
+  }
+  puts("PASS 1..8 sources against double precision reference, trims and disabled channel");
+}
 int main(void)
 {
+  test_renderer();
   profile_t p = {0};
   cal_status_t c = {0};
   us_calibration_run(&p, &c);

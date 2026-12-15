@@ -4,34 +4,14 @@
 #include <stdint.h>
 #include <math.h>
 
-/* Fixed-point quarter-turn sine table shared by the real-time renderers.
- *
- * The ultrasound frame is phase-quantised to 1/256 carrier turn (8 bit) and
- * the FPGA takes even that value as a byte.  A 1024-entry table therefore
- * has four times the phase resolution of the wire format, which keeps the
- * complex accumulation error far below one output LSB while avoiding the
- * ~200-cycle newlib sinf()/cosf() calls that dominated the spatial renderer.
- *
- * phase_q10 is a signed phase in 1/1024 turn units; negative and
- * out-of-range values wrap exactly like the hardware phase accumulator. */
+// One turn, sampled at four times the phase resolution of the wire.
+// Q15 products let the renderer accumulate all eight sources exactly.
 #define UMH_FAST_TRIG_SIZE 1024u
 #define UMH_FAST_TRIG_MASK (UMH_FAST_TRIG_SIZE - 1u)
 
 /* const: the table is never written, so it lives in flash .rodata and costs no
  * SRAM1 (the 96 KiB SRAM1 bank is the scarce resource on this board). */
 extern const int16_t umh_fast_sin_table[UMH_FAST_TRIG_SIZE];
-
-static inline float umh_fast_sin_q10(int32_t phase_q10)
-{
-  return (float)umh_fast_sin_table[(uint32_t)phase_q10 & UMH_FAST_TRIG_MASK] *
-         (1.0f / 32768.0f);
-}
-
-static inline float umh_fast_cos_q10(int32_t phase_q10)
-{
-  return (float)umh_fast_sin_table[((uint32_t)phase_q10 + (UMH_FAST_TRIG_SIZE / 4u)) &
-                                   UMH_FAST_TRIG_MASK] * (1.0f / 32768.0f);
-}
 
 /* Hardware single-precision square root.
  *

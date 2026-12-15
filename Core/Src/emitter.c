@@ -5,8 +5,9 @@
 CCM renderer_t renderer;
 CCM target_t target;
 static CCM struct {
-  field_t physical, raw;
-  rgb_t rgb;
+  target_t physical;
+  field_t raw;
+  uint8_t levels[256];
   uint8_t steps, brightness, gain, limit;
   bool linear, valid, gate;
 } output;
@@ -24,9 +25,7 @@ static uint8_t scale(unsigned v, unsigned gain)
 }
 uint8_t scalar(uint8_t value)
 {
-  unsigned v = scale(value > 128 ? 128 : value, output.gain);
-
-  return output.linear ? duty[v] : v;
+  return output.levels[value];
 }
 unsigned ramp_step(void)
 {
@@ -37,9 +36,8 @@ void emitter_reset(void)
   target = (target_t){0};
   output.valid = false;
   output.limit = 0;
-  output.rgb = (rgb_t){0};
-  output.gain = 255;
-  output.linear = false;
+  output.physical.rgb = (rgb_t){0};
+  output_options(255, false);
   memset(&output.raw, 0, sizeof output.raw);
 }
 void emitter_gate(bool enabled)
@@ -55,20 +53,31 @@ void emitter_init(void)
 }
 void output_options(unsigned gain, bool linear)
 {
+  if (gain == output.gain && linear == output.linear)
+    return;
   output.gain = gain;
   output.linear = linear;
+  for (unsigned i = 0; i <= 128; ++i) {
+    unsigned v = scale(i, gain);
+    output.levels[i] = linear ? duty[v] : v;
+  }
+  memset(output.levels + 129, output.levels[128], 127);
+}
+void calibrate_field(void)
+{
+  for (unsigned i = 0; i < CHANNELS; i++) {
+    trim_t t = renderer.trim.ch[i];
+    channel_t *c = &target.field.ch[i];
+    c->phase += t.phase;
+    c->level = t.enabled ? scale(c->level, t.gain) : 0;
+  }
 }
 void apply_raw(const field_t *raw, bool calibrated)
 {
   output.raw = *raw;
   target.field = *raw;
   if (calibrated)
-    for (unsigned i = 0; i < CHANNELS; i++) {
-      trim_t t = renderer.trim.ch[i];
-      channel_t *c = &target.field.ch[i];
-      c->phase += t.phase;
-      c->level = t.enabled ? scale(c->level, t.gain) : 0;
-    }
+    calibrate_field();
 }
 int decode_field(const uint8_t *p, unsigned n, bool fixed)
 {
@@ -126,11 +135,11 @@ int emit_rgb(rgb_t color)
 {
   target.rgb = color;
   rgb_t v = grb();
-  if (!memcmp(&v, &output.rgb, 3))
+  if (!memcmp(&v, &output.physical.rgb, 3))
     return OK;
   if (!transact(TX_RGB, 0, &v, 3, NULL))
     return IO_ERROR;
-  output.rgb = v;
+  output.physical.rgb = v;
   return OK;
 }
 int guard(unsigned steps, unsigned brightness)
@@ -144,46 +153,46 @@ int guard(unsigned steps, unsigned brightness)
 
 // The SPI payload always carries acoustic centres. The final hardware stage
 // subtracts half the actual width, including every interpolated FIFO sample.
-static int submit(bool force, bool fixed, unsigned ceiling)
+static inline int submit(bool force, bool fixed, unsigned ceiling)
 {
   uint8_t bias = 0, phases[CHANNELS];
   if (!carrier_sync_phase(&bias))
     return UNLOCKED;
-  target_t next = {.rgb = grb()};
-  bool same_width = output.valid, any = false;
+  rgb_t rgb = grb();
+  bool color = memcmp(&output.physical.rgb, &rgb, sizeof rgb) != 0;
+  unsigned widths = !output.valid || fixed, changed = force;
+  unsigned any = 0;
+  // The sole owner can pack into its cache in place. No cache entry is
+  // reusable after a failed commit, even if only phases changed.
+  if (fixed)
+    bias = 0; // MOD_CTRL applies the common bias for fixed apertures.
   for (unsigned i = 0; i < CHANNELS; i++) {
     channel_t c = target.field.ch[i];
-    if (!fixed) {
-      c.level = scalar(c.level);
-      if (c.level > ceiling)
-        c.level = ceiling;
-      if (c.level)
-        c.phase += bias;
-    } else
-      c.level = c.level != 0;
+    unsigned v = fixed ? c.level != 0 : scalar(c.level);
+    c.level = v < ceiling ? v : ceiling;
     if (c.level)
-      any = true;
+      c.phase += bias;
+    any |= c.level;
     phases[i] = c.phase;
-    next.field.ch[i] = c;
-    if (c.level != output.physical.ch[i].level)
-      same_width = false;
+    channel_t *last = &output.physical.field.ch[i];
+    widths |= last->level ^ c.level;
+    changed |= last->phase ^ c.phase;
+    *last = c;
   }
   if (!any)
     output.limit = 0;
-  bool color = memcmp(&output.rgb, &next.rgb, 3) != 0;
-  if (!force && same_width && !memcmp(&next.field, &output.physical, sizeof(field_t)))
+  if (!widths && !changed)
     return color ? emit_rgb(target.rgb) : OK;
+  output.valid = false;
   if (!credit())
     return IO_ERROR;
-  bool ok = (same_width && !color && !fixed) ? transact(TX_PHASE, 0, phases, 84, NULL)
-                                             : transact(TX_FULL, (fixed ? 2 : 0) | color, &next,
-                                                        sizeof(field_t) + (color ? 3 : 0), NULL);
-  if (!ok)
-    return IO_ERROR;
-  output.physical = next.field;
-  output.rgb = next.rgb;
-  output.valid = true;
-  return OK;
+  output.physical.rgb = rgb;
+  bool ok = !widths && !color
+                ? transact(TX_PHASE, 0, phases, sizeof phases, NULL)
+                : transact(TX_FULL, (fixed ? 2 : 0) | color, &output.physical,
+                           sizeof(field_t) + (color ? sizeof rgb : 0), NULL);
+  output.valid = ok;
+  return ok ? OK : IO_ERROR;
 }
 int fixed_aperture(void)
 {

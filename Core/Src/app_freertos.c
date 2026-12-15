@@ -144,6 +144,8 @@ static void finish_job(void)
     cal.state = job_ok ? US_CAL_OK : US_CAL_FAIL;
     cal.progress = 100;
   }
+  if (job == CAL_START && !sense_start(NULL))
+    fault(FAULT_SPI);
   renderer_init(&renderer, &profile.trim);
   generation = profile.generation;
   loaded = true;
@@ -268,26 +270,32 @@ static int configure_sense(const sense_t *s)
   emitter_gate(s && !(s->flags & CONTINUOUS));
   return OK;
 }
-static int drain(void)
+// Coalesce 16 carrier periods at full rate, independent of the TX scheduler.
+enum { BATCH_CYCLES = 16, BATCH_US = BATCH_CYCLES * 25 };
+static int drain(uint32_t previous)
 {
-  if (!transact(SPI_STATUS, 0, NULL, 0, NULL))
+  // Every SPI transfer already carries a coherent watermark. A TX during
+  // this tick makes a separate STATUS transaction redundant.
+  if (link_status.time_us == previous && !transact(SPI_STATUS, 0, NULL, 0, NULL))
     return IO_ERROR;
   if (link_status.flags & OVERFLOW)
     fault(FAULT_OVERFLOW);
   unsigned n = link_status.ready;
-  if (!n)
+  if (n * sensing.width < BATCH_CYCLES)
     return OK;
-  packet_t *p = stream_reserve();
+  stream_packet_t *p = stream_reserve();
   if (!p)
     return OK;
-  if (!sense_read(0, n, stride(), p->data))
+  unsigned limit = sizeof p->samples / stride();
+  if (n > limit)
+    n = limit;
+  if (!sense_read(0, n, stride(), (uint8_t *)p + sizeof(header_t)))
     return IO_ERROR;
-  stream_t info = {first_sample,  link_status.time_us, n,
-                   sensing.flags, sensing.width,       (link_status.flags & OVERFLOW) != 0};
-  memcpy(p->data, &info, sizeof info);
-  p->h = (header_t){V8_MAGIC, MIC_DATA, OK, first_sample, sizeof(info) + n * stride(), 0};
+  p->info = (stream_t){first_sample, link_status.time_us, n, sensing.flags, sensing.width,
+                       (link_status.flags & OVERFLOW) != 0};
+  p->h = (header_t){V8_MAGIC, MIC_DATA, OK, first_sample, sizeof p->info + n * stride(), 0};
   first_sample += n;
-  stream_publish(p);
+  stream_publish();
   return OK;
 }
 static int dispatch(const packet_t *req, packet_t *out)
@@ -474,6 +482,7 @@ static void rt_engine(void *arg)
       wake_comms();
     }
     uint32_t start = TIM2->CNT, wait = mode == IDLE ? 5000 : 250;
+    uint32_t previous = link_status.time_us;
     service_probe();
     if (mode == SEQUENCE) {
       uint32_t due = sequence_tick(start);
@@ -487,21 +496,21 @@ static void rt_engine(void *arg)
         failure(rc);
       wait = 250;
     }
-    if (mode == DIRECT_MODE || mode == SEQUENCE || probing) {
+    if (mode == DIRECT_MODE || probing) {
       int rc = emitter_poll();
       if (rc)
         failure(rc);
     }
     if (sensing.flags & CONTINUOUS) {
-      if (drain())
+      if (drain(previous))
         failure(IO_ERROR);
-      if (wait > 400)
-        wait = 400;
+      if (wait > BATCH_US)
+        wait = BATCH_US;
     }
     if (start - last_heartbeat >= 10000) {
       last_heartbeat = start;
       (void)system_time_us(); // Extend TIM2 even when the host never requests a snapshot.
-      if (!transact(SPI_STATUS, 0, NULL, 0, NULL))
+      if (link_status.time_us == previous && !transact(SPI_STATUS, 0, NULL, 0, NULL))
         failure(IO_ERROR);
     }
     uint32_t elapsed = TIM2->CNT - start;

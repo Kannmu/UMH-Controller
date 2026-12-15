@@ -5,6 +5,7 @@
 
 // Renderer and CORDIC share the same lease. Only the RT owner or the
 // exclusive calibration job can use this CPU-only workspace.
+_Static_assert(SOURCES * 255u * 32768u < (1u << 26), "CORDIC normalization");
 static CCM float re[CHANNELS], im[CHANNELS];
 static CCM uint8_t phase[CHANNELS];
 
@@ -30,7 +31,8 @@ void renderer_init(renderer_t *r, const trims_t *t)
 bool render(const renderer_t *r, const source_t *points, unsigned count, field_t *out)
 {
   float sx[SOURCES], sy[SOURCES], sz[SOURCES];
-  memset(out, 0, sizeof(*out));
+  if (r->count != CHANNELS)
+    memset(out, 0, sizeof(*out));
   if (!count || count > SOURCES)
     return false;
   for (unsigned s = 0; s < count; s++) {
@@ -38,25 +40,41 @@ bool render(const renderer_t *r, const source_t *points, unsigned count, field_t
     sy[s] = points[s].p.y_um * units_per_um();
     sz[s] = points[s].p.z_um * units_per_um();
   }
+  // A single phasor is already polar. Keep its centre in phase units
+  // and round only after propagation, without a sin/cos -> atan2 round trip.
+  if (count == 1) {
+    for (unsigned j = 0; j < r->count; j++) {
+      unsigned i = r->active[j];
+      float dx = sx[0] - r->x[i], dy = sy[0] - r->y[i], dz = sz[0] - r->z[i];
+      float distance = umh_sqrtf(dx * dx + dy * dy + dz * dz);
+      unsigned level = (points[0].amp * r->trim.ch[i].gain + 127u) / 255u;
+      out->ch[i].phase = points[0].phase + r->trim.ch[i].phase - (unsigned)(distance * 0.25f + 0.5f);
+      out->ch[i].level = level > 128 ? 128 : level;
+    }
+    return true;
+  }
   for (unsigned j = 0; j < r->count; j++) {
     unsigned i = r->active[j];
-    float x = 0, y = 0;
+    // Signed Q15 accumulation is exact over the table values. Even eight
+    // full-scale sources stay below 2^26 before the CORDIC normalization.
+    int32_t x = 0, y = 0;
     for (unsigned s = 0; s < count; s++) {
       const source_t *p = &points[s];
       float dx = sx[s] - r->x[i], dy = sy[s] - r->y[i], dz = sz[s] - r->z[i];
-      int angle = (p->phase + r->trim.ch[i].phase) * 4 - (int)umh_sqrtf(dx * dx + dy * dy + dz * dz);
-      x += p->amp * umh_fast_cos_q10(angle);
-      y += p->amp * umh_fast_sin_q10(angle);
+      int angle = p->phase * 4 - (int)(umh_sqrtf(dx * dx + dy * dy + dz * dz) + 0.5f);
+      x += p->amp * umh_fast_sin_table[(angle + UMH_FAST_TRIG_SIZE / 4) & UMH_FAST_TRIG_MASK];
+      y += p->amp * umh_fast_sin_table[angle & UMH_FAST_TRIG_MASK];
     }
-    // At most eight 8-bit sources. Keep both CORDIC arguments inside Q1.31.
-    re[j] = x / 2048.f;
-    im[j] = y / 2048.f;
-    float a = umh_hypotf(x, y) * r->trim.ch[i].gain / 255.f;
+    re[j] = x * (1.f / (32768 * 2048));
+    im[j] = y * (1.f / (32768 * 2048));
+    float a = umh_hypotf(x, y) * r->trim.ch[i].gain * (1.f / (32768 * 255));
     out->ch[i].level = a > 128.f ? 128 : (uint8_t)(a + 0.5f);
   }
   if (umh_cordic_phase8_batch(re, im, phase, r->count))
     return false;
-  for (unsigned j = 0; j < r->count; j++)
-    out->ch[r->active[j]].phase = phase[j];
+  for (unsigned j = 0; j < r->count; j++) {
+    unsigned i = r->active[j];
+    out->ch[i].phase = phase[j] + r->trim.ch[i].phase;
+  }
   return true;
 }

@@ -24,9 +24,10 @@ uint8_t carrier_sync_phase(uint8_t *bias)
   *bias = phase;
   return locked;
 }
+static unsigned missed;
 void missed_frames(uint32_t n)
 {
-  assert(!n);
+  missed += n;
 }
 link_status_t link_status;
 static unsigned fed, wakes;
@@ -158,6 +159,28 @@ static void test_sequence(void)
   assert(sequence_command(SEQ_BEGIN, (void *)&huge, sizeof huge) == BUSY);
   puts("PASS Arena bounds, shortest arc, KEEP_PHASE, spline, rigid kernel and RGB");
 }
+static void test_clock(void)
+{
+  emitter_reset();
+  sequence_clear();
+  sequence_t c = {PHASE, 0, LINEAR, 0, 2, 3000, 0, 2000, 0, 0};
+  uint8_t frames[2][CHANNELS] = {{0}};
+  frames[0][0] = 2;
+  frames[1][0] = 130;
+  upload(c, frames, sizeof frames);
+  uint32_t start = UINT32_MAX - 1234, now = start;
+  for (unsigned i = 0; i < c.hz; i++) {
+    uint32_t wait = sequence_tick(now);
+    assert(now - start == i * 1000000u / c.hz);
+    if (i == 3)
+      assert(target.field.ch[0].phase == (uint8_t)(2 - 64));
+    now += wait;
+  }
+  assert(now - start == 1000000u && !missed);
+  assert(sequence_tick(now + 999) == 1 && missed == 2);
+  assert(sequence_tick(now + 2000) == 333 && missed == 5);
+  puts("PASS fractional scheduling, wrap, negative half-turn and exact missed count");
+}
 static void test_envelope(void)
 {
   struct {
@@ -218,6 +241,7 @@ int main(void)
 {
   test_emitter();
   test_sequence();
+  test_clock();
   test_envelope();
   test_sync();
   return 0;

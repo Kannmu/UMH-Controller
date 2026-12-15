@@ -157,7 +157,14 @@ module tb;
         @(negedge clk);dut.clocks.idle=14;dut.clocks.fpga_time=4095;
         wait(dut.timeout);repeat(8)@(posedge clk);
         if(tx!==0 || dut.grb!==0 || dut.running || dut.ready!==0)$fatal(1,"watchdog");
-        $display("PASS watchdog");$finish;
+        load();
+        if(!buf_rx[3][4] || !dut.timeout || dut.running || dut.grb!==0)$fatal(1,"stale TX after timeout");
+        cmd(0,0,12);
+        if(!buf_rx[3][4] || !dut.timeout)$fatal(1,"heartbeat rearmed stale session");
+        cmd(4,0,12);cmd(0,0,12);
+        if(buf_rx[3][4] || dut.timeout)$fatal(1,"stop did not clear timeout");
+        load();wait(dut.running);
+        $display("PASS watchdog, stale command rejection and explicit re-arm");$finish;
     end
     initial begin #20000000; $fatal(1,"timeout");end
 endmodule
