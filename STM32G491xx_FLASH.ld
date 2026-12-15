@@ -185,10 +185,16 @@ SECTIONS
     __bss_end__ = _ebss;
   } >RAM
 
-  /* CPU-only real-time data: the frame ring, the spatial renderer tables and
-   * the USB-audio lookahead.  Every object placed here is fully written by its
-   * init function before use, so the section needs no FLASH load image or
-   * reset-time copy. */
+  .ccm_ro :
+  {
+    . = ALIGN(4);
+    _sccm_ro = .;
+    *(.ccm_ro)
+    . = ALIGN(4);
+    _eccm_ro = .;
+  } >CCMRAM AT>FLASH
+  _siccm_ro = LOADADDR(.ccm_ro);
+  /* Task stacks and CPU workspaces, initialized before first use. */
   .ccmram (NOLOAD) :
   {
     . = ALIGN(4);
@@ -196,7 +202,7 @@ SECTIONS
     KEEP(*(.ccmram*))
     . = ALIGN(4);
   } >CCMRAM
-  ASSERT(SIZEOF(.ccmram) <= 0x4000,
+  ASSERT(SIZEOF(.ccm_ro) + SIZEOF(.ccmram) <= 0x4000,
          "CCM: .ccmram residents must fit the 16 KiB CCM SRAM")
 
   /* User_heap_stack section, used to check that there is enough RAM left */

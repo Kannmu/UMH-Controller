@@ -16,6 +16,7 @@ typedef struct {
 _Static_assert(sizeof(umh_sync_status_t) == 16u, "sync status wire size");
 
 void system_time_init(void);
+uint32_t system_capture(void);
 uint64_t system_time_us(void);
 void system_sync_set_monitor(uint8_t enabled);
 void system_sync_snapshot(umh_sync_status_t *snapshot);

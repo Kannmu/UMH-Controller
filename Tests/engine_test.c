@@ -11,24 +11,15 @@ static field_t last;
 static int writes, kind, phase = 5, locked = 1;
 static source_t source;
 static unsigned rendered;
-bool credit(void)
-{
-  return true;
-}
-uint8_t carrier_sync_mode(void)
-{
-  return UMH_CARRIER_SYNC_FOLLOWER;
-}
+bool credit(void) { return true; }
+uint8_t carrier_sync_mode(void) { return UMH_CARRIER_SYNC_FOLLOWER; }
 uint8_t carrier_sync_phase(uint8_t *bias)
 {
   *bias = phase;
   return locked;
 }
 static unsigned missed;
-void missed_frames(uint32_t n)
-{
-  missed += n;
-}
+void missed_frames(uint32_t n) { missed += n; }
 link_status_t link_status;
 static unsigned fed, wakes;
 static uint8_t samples[128];
@@ -37,14 +28,8 @@ void fault(uint32_t f)
   (void)f;
   assert(0);
 }
-uint64_t system_time_us(void)
-{
-  return 0;
-}
-void wake_comms(void)
-{
-  wakes++;
-}
+uint64_t system_time_us(void) { return 0; }
+void wake_comms(void) { wakes++; }
 bool render(const renderer_t *r, const source_t *p, unsigned n, field_t *out)
 {
   (void)r;
@@ -54,10 +39,10 @@ bool render(const renderer_t *r, const source_t *p, unsigned n, field_t *out)
   out->ch[0].level = p->amp;
   return true;
 }
-bool transact(uint8_t op, uint8_t flags, const void *src, unsigned n, uint8_t *dst)
+bool transact(uint8_t op, uint8_t flags, const void *src, unsigned n)
 {
-  (void)flags;
-  (void)dst;
+  if (op == SET_RAMP)
+    assert(flags == 16 || flags == 4);
   kind = op;
   writes++;
   if (op == MOD_FEED) {
@@ -66,7 +51,7 @@ bool transact(uint8_t op, uint8_t flags, const void *src, unsigned n, uint8_t *d
     fed += n;
   }
   if (op == MOD_CTRL) {
-    assert(n == 2);
+    assert(n == 1);
     assert(*(const uint8_t *)src == phase);
   }
 
@@ -87,21 +72,23 @@ static void test_emitter(void)
   field_t f = {0};
   f.ch[0] = (channel_t){253, 255};
   apply_raw(&f, false);
-  for (unsigned i = 1; i <= 8; i++) {
-    assert(!emit(false));
-    assert(last.ch[0].phase == 2 && last.ch[0].level == i * 16);
-  }
-  assert(writes == 8);
-  assert(!emit(false) && writes == 8);
+  assert(!emit(false));
+  assert(last.ch[0].phase == 2 && last.ch[0].level == 128 && writes == 1);
+  assert(!emit(false) && !emitter_poll() && writes == 1);
   emitter_gate(true);
-  assert(!emit(false) && writes == 9 && kind == TX_PHASE);
+  assert(!emit(false) && writes == 2 && kind == TX_PHASE);
   phase = 6;
   assert(!emitter_poll() && last.ch[0].phase == 3 && kind == TX_PHASE);
   locked = 0;
-  assert(emit(false) == UNLOCKED && writes == 10);
+  assert(emit(false) == UNLOCKED && writes == 3);
   locked = 1;
-  assert(!fade() && !last.ch[0].level);
-  assert(!emit(false) && last.ch[0].level == 16);
+  assert(!guard(32, 255, 0) && !last.ch[0].level);
+  mode = CALIBRATING;
+  assert(program_guard(true) && kind == SET_RAMP);
+  assert(!emit(true) && last.ch[0].level == 16);
+  mode = IDLE;
+  assert(!guard(8, 255, 255));
+  assert(!fade() && kind == TX_STOP);
   output_options(255, true);
   assert(scalar(64) == 43 && scalar(255) == 128);
   renderer.trim.ch[0] = (trim_t){3, 255, 0};
@@ -179,6 +166,23 @@ static void test_clock(void)
   assert(now - start == 1000000u && !missed);
   assert(sequence_tick(now + 999) == 1 && missed == 2);
   assert(sequence_tick(now + 2000) == 333 && missed == 5);
+  sequence_clear();
+  c.options = HOLD_LAST;
+  c.loops = 1;
+  c.hz = 1000;
+  c.step_us = 2000;
+  upload(c, frames, sizeof frames);
+  assert(sequence_tick(0) == 1000);
+  assert(sequence_tick(1000) == 1000);
+  assert(sequence_tick(2000) == 1000 && target.field.ch[0].phase == 130);
+  assert(sequence_tick(3000) == UINT32_MAX);
+  sequence_clear();
+  c.count = 1;
+  upload(c, frames, CHANNELS);
+  assert(sequence_tick(0) == 1000 && sequence_tick(2000) == 1000 &&
+         sequence_tick(3000) == UINT32_MAX);
+  assert(target.field.ch[0].phase == 2);
+  puts("PASS HOLD_LAST duration and singleton");
   puts("PASS fractional scheduling, wrap, negative half-turn and exact missed count");
 }
 static void test_envelope(void)
@@ -198,29 +202,43 @@ static void test_envelope(void)
   assert(mode == ENVELOPE && last.ch[0].level == 1);
   assert(!envelope_command(ENV_PLAY, NULL, 0, NULL));
   assert(!envelope_command(ENV_FEED, data, 31, NULL));
-  assert(!envelope_poll() && !fed);
+  assert(!envelope_poll(link_status.epoch) && !fed);
   assert(!envelope_command(ENV_FEED, data + 31, 1, NULL));
-  assert(!envelope_poll() && fed == 62 && samples[0] == 0 && samples[1] == 1 && samples[2] == 1 &&
-         samples[61] == 31);
+  assert(!envelope_poll(link_status.epoch) && fed == 62 && samples[0] == 0 && samples[1] == 1 &&
+         samples[2] == 1 && samples[61] == 31);
   assert(kind == MOD_CTRL && wakes == 1);
+  // At 20 -> 40 kHz the 62 staged samples exactly replace 31 input samples.
+  link_status.fill = 62;
+  int prior = writes;
+  assert(!envelope_poll(link_status.epoch - 1) && writes == prior);
+  packet_t reply;
+  envelope_status_t status;
+  assert(!envelope_command(ENV_STATUS, NULL, 0, &reply));
+  memcpy(&status, reply.data, sizeof status);
+  assert(status.buffered == 1 && status.servo_ppm == 0);
+  link_status.fill = 64;
+  for (unsigned i = 0; i < 8; i++)
+    assert(!envelope_poll(link_status.epoch - 1));
+  assert(!envelope_command(ENV_STATUS, NULL, 0, &reply));
+  memcpy(&status, reply.data, sizeof status);
+  assert(status.servo_ppm > 0);
+
   for (unsigned i = 0; i < ARENA_BYTES / 1024 - 1; i++)
     assert(!envelope_command(ENV_FEED, data, 1024, NULL));
   assert(!envelope_command(ENV_FEED, data, 1023, NULL));
   assert(!envelope_room(1) && envelope_command(ENV_FEED, data, 1, NULL) == BUSY);
   link_status.fill = 512;
-  assert(!envelope_poll() && !envelope_room(1));
+  assert(!envelope_poll(link_status.epoch) && !envelope_room(1));
   link_status.fill = 0;
-  assert(!envelope_poll() && envelope_room(64));
+  assert(!envelope_poll(link_status.epoch) && envelope_room(64));
   assert(!envelope_command(ENV_FEED, data, 64, NULL));
-  packet_t reply;
-  envelope_status_t status;
   assert(!envelope_command(ENV_STATUS, NULL, 0, &reply));
   memcpy(&status, reply.data, sizeof status);
   assert(status.buffered == ARENA_BYTES && status.servo_ppm > 0 && status.started);
   locked = 0;
-  assert(envelope_poll() == UNLOCKED);
+  assert(envelope_poll(link_status.epoch) == UNLOCKED);
   locked = 1;
-  assert(!envelope_fade());
+  assert(!fade());
   envelope_clear();
   assert(envelope_room(ARENA_BYTES));
   puts("PASS envelope prebuffer, interpolation, servo, ring wrap, backpressure and recovery");

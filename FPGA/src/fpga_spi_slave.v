@@ -3,7 +3,7 @@
 `timescale 1ns/1ps
 module fpga_spi_slave(
     input wire clk, cs, sck, mosi, output wire miso,
-    input wire [31:0] ticks, input wire [1:0] pads, input wire [7:0] status, ready,
+    input wire [31:0] ticks, origin, input wire prepared, input wire [1:0] pads, input wire [7:0] status, ready,
     input wire [10:0] fill, input wire [15:0] mic_word, input wire density,
     output reg [7:0] op, flags, data, output reg [47:0] args,
     output reg [7:0] address, output reg staging, push,
@@ -48,7 +48,7 @@ module fpga_spi_slave(
                  (expected != 0 && pos == expected));
     // Loss of the link revokes the whole session. Only TX_STOP may
     // re-arm it, even when SCK stalled in the middle of an old frame.
-    assign commit = finish && valid && (!timeout || op == 4);
+    assign commit = finish && valid && (!timeout || (op == 4 && !flags[0]));
     reg [23:0] rgb;
     always @(posedge clk) begin
         select_n <= {select_n[3:0],cs};
@@ -60,7 +60,7 @@ module fpga_spi_slave(
         if (start) begin
             pos <= 0;
             allowed <= 0;
-            reply <= {pads,ticks,accepted,ready,3'b0,timeout,invalid,fill};
+            reply <= {pads,ticks,accepted,ready,2'b0,prepared,timeout,invalid,fill};
             next_byte <= status;
         end
         if (rx) begin
@@ -70,8 +70,11 @@ module fpga_spi_slave(
             reply <= {8'b0,reply[73:8]};
             if (pos == 0) begin
                 op <= incoming;
+                // After byte 0 reply has shifted once. READ_MIC returns
+                // the latched acquisition origin in place of the live clock.
+                if (incoming == 8) reply[63:32] <= origin;
                 case (incoming)
-                    1: allowed <= status[0];
+                    1: allowed <= status[0] && !status[2];
                     2: allowed <= status[0] && aperture_valid;
                     5: allowed <= aperture_valid;
                     default: allowed <= 1;
@@ -80,7 +83,7 @@ module fpga_spi_slave(
             if (pos == 1) begin
                 flags <= incoming;
                 case (op)
-                    0,3,4,5,7: expected <= 12;
+                    0,3,4,5,7,9,10: expected <= 12;
                     1: expected <= incoming[0] ? 8'd175 : 8'd172;
                     2: expected <= 88;
                     default: expected <= 0;

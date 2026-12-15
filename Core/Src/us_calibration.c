@@ -55,10 +55,7 @@ static float cal_wrap_pi(float x)
   return x;
 }
 
-static float cal_deg(float rad)
-{
-  return rad * (180.0f / UMH_PI);
-}
+static float cal_deg(float rad) { return rad * (180.0f / UMH_PI); }
 static uint32_t cal_mix32(uint64_t *state)
 {
   uint64_t z = (*state += 0x9E3779B97F4A7C15ull);
@@ -90,7 +87,8 @@ static __attribute__((always_inline)) inline void cal_normalize_phasor(float *re
 }
 
 static int differential(const uint8_t *phase, const uint8_t *level, uint8_t count, uint16_t start,
-                        uint16_t step, uint8_t width, uint32_t burst_us, uint8_t repeats, float *out)
+                        uint16_t step, uint8_t width, uint32_t burst_us, uint8_t repeats,
+                        float *out)
 {
   sense_t config = {start, step, width, count, 0, 0};
   field_t f;
@@ -219,7 +217,8 @@ static float cal_echo_onset(const float *prof, uint8_t mic, float *peak)
     return -1.0f;
   for (g = 6u; g < CAL_ECHO_A_GATES; ++g) {
     if (dev[g] >= 0.5f * mx) {
-      float frac = (dev[g] > dev[g - 1u]) ? (0.5f * mx - dev[g - 1u]) / (dev[g] - dev[g - 1u]) : 1.0f;
+      float frac =
+          (dev[g] > dev[g - 1u]) ? (0.5f * mx - dev[g - 1u]) / (dev[g] - dev[g - 1u]) : 1.0f;
       return (float)(g - 1u) + frac;
     }
   }
@@ -227,7 +226,8 @@ static float cal_echo_onset(const float *prof, uint8_t mic, float *peak)
 }
 
 static int cal_echo_single(uint8_t channel, uint8_t level, uint8_t gate_count, uint16_t start,
-                           uint16_t step, uint8_t width, uint32_t burst_us, uint8_t repeats, float *out)
+                           uint16_t step, uint8_t width, uint32_t burst_us, uint8_t repeats,
+                           float *out)
 {
   uint8_t phase[CAL_CHANNELS], lv[CAL_CHANNELS];
   memset(phase, 0, sizeof(phase));
@@ -383,8 +383,8 @@ static int cal_solve4(float a[4][4], float b[4])
 }
 
 /* Stage E: measured focus |echo| at one microphone image. */
-static int cal_echo_focus(const cal_echo_plan_t *plan, const uint8_t *phase_bytes, const uint8_t *chans,
-                          uint8_t mic, float *mag_out)
+static int cal_echo_focus(const cal_echo_plan_t *plan, const uint8_t *phase_bytes,
+                          const uint8_t *chans, uint8_t mic, float *mag_out)
 {
   source_t point = {0};
   trims_t trim = {0};
@@ -420,8 +420,8 @@ static int cal_echo_focus(const cal_echo_plan_t *plan, const uint8_t *phase_byte
   return 0;
 }
 
-static int cal_echo_fail(umh_calibration_result_t *result, us_cal_progress_cb_t progress, void *context,
-                         uint8_t flags, int rc)
+static int cal_echo_fail(umh_calibration_result_t *result, us_cal_progress_cb_t progress,
+                         void *context, uint8_t flags, int rc)
 {
   result->quality_flags |= flags;
   cal_report(progress, context, US_CAL_FAIL, 100u);
@@ -443,7 +443,7 @@ static int cal_echo_run(const umh_device_profile_t *profile, us_cal_progress_cb_
     return -1;
   memset(result, 0, sizeof(*result));
   cal_profile = profile;
-  c_mm_s = profile->sound_speed_um_per_s * 1.0e-3f;
+  c_mm_s = sound_speed_um_per_s * 1.0e-3f;
   c_mm_us = c_mm_s * 1.0e-6f;
   cal_k_wave_mm = UMH_TWO_PI * (float)profile->carrier_hz / c_mm_s;
 
@@ -473,7 +473,8 @@ static int cal_echo_run(const umh_device_profile_t *profile, us_cal_progress_cb_
       cal_pair_mark(m, i, (b_mag[m] < CAL_ECHO_BASE_RATIO * e_mag[m]) ? 1u : 0u);
     }
     if ((i & 3u) == 0u)
-      cal_report(progress, context, US_CAL_MEASURE, (uint8_t)(10u + (uint32_t)i * 70u / CAL_CHANNELS));
+      cal_report(progress, context, US_CAL_MEASURE,
+                 (uint8_t)(10u + (uint32_t)i * 70u / CAL_CHANNELS));
   }
   cal_report(progress, context, US_CAL_SOLVE, 80u);
 
@@ -598,7 +599,8 @@ static int cal_echo_run(const umh_device_profile_t *profile, us_cal_progress_cb_
       ai = arena.solver.a_im[i];
       wr = vr * ar + vi * ai;
       wi = vi * ar - vr * ai;
-      e = cal_wrap_pi(atan2f(wi, wr));
+      if (umh_cordic_phase_batch(&wr, &wi, &e, 1))
+        return cal_echo_fail(result, progress, context, CAL_Q_FIT, -9);
       err_sum += e * e;
     }
   }

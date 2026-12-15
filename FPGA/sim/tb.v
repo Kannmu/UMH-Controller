@@ -59,10 +59,10 @@ module tb;
             for(i=0;i<65;i=i+1) buf_tx[4+i]=10+i;
             cmd(6,0,69); buf_tx[4]=0; cmd(5,rate,12);
             if(buf_rx[2]!==65) $fatal(1,"FIFO %d",buf_rx[2]);
-            @(posedge dut.tx.pop);start_cycle=cycle;
+            @(posedge clk);while(!dut.tx.pop)@(posedge clk);start_cycle=cycle;
             repeat(4) begin
-                @(posedge dut.tx.pop);
-                if(cycle-start_cycle!=interval || dut.tx.state != 0 || (rate==3 && !dut.tx.pending)) $fatal(1,"sample rate");
+                @(posedge clk);while(!dut.tx.pop)@(posedge clk);
+                if(cycle-start_cycle!=interval || dut.tx.state != 0 || (rate==3 && !dut.tx.pending)) $fatal(1,"sample rate %d %d %d %d",rate,cycle-start_cycle,dut.tx.state,dut.tx.pending);
                 start_cycle=cycle;
             end
         end
@@ -79,13 +79,13 @@ module tb;
             cmd(0,0,12); if({buf_rx[3],buf_rx[2]}!==1024)$fatal(1,"watermark");
             buf_tx[4]=0;buf_tx[5]=16;cmd(5,3,12);
             for(i=1;i<=9;i=i+1)begin
-                @(posedge dut.tx.pop);repeat(2)@(posedge clk);
-                if(dut.tx.level!==(i>=8?128:i*16))$fatal(1,"FIFO ramp up");
+                @(posedge clk);while(!dut.tx.pop)@(posedge clk);repeat(2)@(posedge clk);
+                if(dut.tx.ceiling!==(i>=8?128:i*16))$fatal(1,"FIFO ramp up");
             end
-            cmd(5,7,12);
+            cmd(4,1,12);
             for(i=7;i>=0;i=i-1)begin
-                @(posedge dut.tx.pop);repeat(2)@(posedge clk);
-                if(dut.tx.level!==i*16)$fatal(1,"FIFO ramp down");
+                @(posedge dut.tx.wrap);repeat(2)@(posedge clk);
+                if(dut.tx.ceiling!==i*16)$fatal(1,"FIFO ramp down");
             end
             wait(!dut.modulating);repeat(5)@(posedge clk);
             if(tx!==0)$fatal(1,"fade out");
@@ -99,8 +99,13 @@ module tb;
         #1 cs=1; for(i=0;i<1101;i=i+1)buf_tx[i]=0;
         #500; cmd(0,0,12);cmd(0,0,12);
         if({buf_rx[6],buf_rx[5]}!==16'h5ac3 || buf_rx[1]!==9 || unused!==0) $fatal(1,"status");
-        load(); if(dut.credit || tx!==0) $fatal(1,"non-atomic");
-        @(posedge dut.swap_now);@(posedge clk); #1;start_cycle=cycle;
+        load(); if(tx!==0) $fatal(1,"non-atomic");
+        @(posedge dut.swap_now);
+        for(i=1;i<=7;i=i+1)begin
+            if(dut.tx.ceiling!==(i+1)*16)$fatal(1,"direct cap %d",i);
+            @(posedge dut.period_start);
+        end
+        @(posedge clk); #1;start_cycle=cycle;
         for(j=0;j<256;j=j+1)begin
             for(i=0;i<84;i=i+1)begin
                 k=i*3>128 ? 128 : i*3;
@@ -113,7 +118,7 @@ module tb;
         cmd(2,0,88); @(posedge dut.swap_now); repeat(3) @(posedge clk);
         if(tx!==0) $fatal(1,"phase only");
         $display("PASS SPI 42.5 MHz, 84 x 256 slots, clamp, wrap and bank swap");
-        expected_rgb=24'h8145a0;
+        wait(dut.leds.state==0);expected_rgb=24'h8145a0;
         for(i=23;i>=0;i=i-1)begin
             @(posedge rgb);start_cycle=cycle;@(negedge rgb);
             if(cycle-start_cycle!=(expected_rgb[i]?40:20)) $fatal(1,"GRB timing");
@@ -123,6 +128,34 @@ module tb;
         $display("PASS WS2812 reset/GRB and 20/40 kHz FIFO");
         cmd(4,0,12);if(tx!==0 || dut.grb!==0 || dut.fill!==0)$fatal(1,"stop");
         test_limits();
+        cmd(9,4,12);
+        for(i=0;i<84;i=i+1)begin buf_tx[4+2*i]=0;buf_tx[5+2*i]=128;end
+        cmd(1,4,172); wait(dut.prepared); repeat(3500)@(posedge clk);
+        if(tx!==0 || dut.running || dut.tx.ceiling!=4)$fatal(1,"armed emission");
+        cmd(10,0,12); if(!dut.running)$fatal(1,"arm release");
+        for(i=0;i<84;i=i+1)buf_tx[4+i]=1;
+        cmd(2,0,88);@(posedge dut.swap_now);
+        if(dut.tx.ceiling>=128 || dut.tx.ceiling<=4)$fatal(1,"ramp phase update");
+        while(dut.tx.ceiling<128)begin
+            @(posedge dut.tx.wrap);if(!dut.tx.pending)$fatal(1,"build overrun");
+            repeat(2)@(posedge clk);
+        end
+        repeat(2)@(posedge dut.period_start);
+        if(dut.tx.pending || dut.tx.state!=0)$fatal(1,"static target rebuilt");
+        cmd(4,1,12); wait(dut.credit); if(dut.running)$fatal(1,"direct fade");
+        cmd(9,16,12);
+        for(i=0;i<84;i=i+1)begin buf_tx[4+2*i]=0;buf_tx[5+2*i]=i==0;end
+        cmd(1,2,172);wait(dut.credit);
+        for(i=0;i<80;i=i+1)buf_tx[4+i]=64;
+        cmd(6,80,84);buf_tx[4]=0;cmd(5,7,12);wait(dut.prepared);
+        if(dut.fill!=79 || dut.running)$fatal(1,"envelope arm");
+        cmd(10,0,12);
+        for(i=0;i<84;i=i+1)buf_tx[4+i]=128;
+        cmd(2,0,88);wait(dut.credit);repeat(2)@(posedge dut.period_start);repeat(4)@(posedge clk);
+        if(tx!==0 || dut.underrun || !dut.modulating)$fatal(1,"phase steering");
+        repeat(800)@(posedge clk);if(tx!==1)$fatal(1,"steering lost mask");
+        cmd(4,0,12);
+        $display("PASS prebuilt sync, 32-step direct ramp, deadline, envelope steering");
         // Advance only the free-running timebase across long idle periods.
         @(negedge clk); dut.clocks.fpga_time=10239;
         if(mic_clk!==0)$fatal(1,"boot");
@@ -135,12 +168,17 @@ module tb;
         @(posedge dut.swap_now);start_cycle=cycle;wait(dut.done);
         if(cycle-start_cycle<14380 || cycle-start_cycle>14420)$fatal(1,"gate timing");
         read_frames(1,2,16);check_iq(0,200);check_iq(8,200);
+        if({buf_rx[10],buf_rx[9],buf_rx[8],buf_rx[7]} !== dut.origin)$fatal(1,"gate origin");
         if(buf_rx[4]!==3 || dut.ready!==3)$fatal(1,"indexed read");
+        cmd(4,0,12);control(11,1,1,0,0);repeat(4000)@(posedge clk);
+        if(dut.active || dut.ready || dut.origin)$fatal(1,"early mic");
+        cmd(10,0,12);if(!dut.active || dut.ticks-dut.origin>1)$fatal(1,"fire origin");
         control(3,1,1,0,0);
         @(posedge dut.period_start);start_cycle=cycle;
         wait(dut.ready==1);
         if(cycle-start_cycle<1580 || cycle-start_cycle>1620)$fatal(1,"stream carrier alignment");
         wait(dut.ready==8);read_frames(0,8,16);
+        if({buf_rx[10],buf_rx[9],buf_rx[8],buf_rx[7]}!==dut.origin || dut.ticks-dut.origin<200)$fatal(1,"stream origin");
         for(i=0;i<8;i=i+1)check_iq(8*i,100);
         wait(dut.overflow); if(dut.ready!==64)$fatal(1,"iq overflow");
         buf_tx[4]=8;cmd(8,0,12+7*16);cmd(0,0,12);
@@ -161,6 +199,7 @@ module tb;
         if(!buf_rx[3][4] || !dut.timeout || dut.running || dut.grb!==0)$fatal(1,"stale TX after timeout");
         cmd(0,0,12);
         if(!buf_rx[3][4] || !dut.timeout)$fatal(1,"heartbeat rearmed stale session");
+        cmd(4,1,12);if(!dut.timeout)$fatal(1,"fade rearmed stale session");
         cmd(4,0,12);cmd(0,0,12);
         if(buf_rx[3][4] || dut.timeout)$fatal(1,"stop did not clear timeout");
         load();wait(dut.running);

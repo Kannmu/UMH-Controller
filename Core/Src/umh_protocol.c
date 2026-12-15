@@ -6,7 +6,8 @@
 #include <string.h>
 #include <stdatomic.h>
 
-#define STREAM_SLOTS 8u
+// Sixteen bounded bursts absorb 6.4–8 ms of host jitter at 40 kHz I/Q.
+#define STREAM_SLOTS 16u
 static packet_t request, response;
 static stream_packet_t stream[STREAM_SLOTS];
 static atomic_uint wr, rd, session;
@@ -96,7 +97,7 @@ void comms_task(void *unused)
         if (pending)
           usb_pause(false);
         pending = false;
-        if (request.h.op != ENV_FEED || rc != OK) {
+        if (rc != OK || (request.h.op != ENV_FEED && !(request.h.flags & NO_ACK))) {
           response.h =
               (header_t){V8_MAGIC, request.h.op, rc, request.h.seq, rc ? 0 : response.h.bytes, 0};
           reply = true;

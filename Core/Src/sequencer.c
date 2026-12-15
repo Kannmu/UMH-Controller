@@ -13,18 +13,39 @@ static CCM struct {
   bank_t live, next;
   uint32_t due, remainder, last, loops, ease;
   // Q32 fractional steps avoid a stalled trajectory late in a long image.
-  uint64_t segment;
+  uint64_t segment, increment, residue, denominator, carry;
+  float kernel[SOURCES][3];
+  uint16_t scale_carry;
+  int cached;
+  bool identity, uniform;
   float rate, goal;
   float matrix[3][3], offset[3], position[3], velocity[3];
   bool playing, tracking, first;
 } seq;
 
+bool sequence_due(uint32_t now)
+{
+  return seq.playing && (seq.first || (int32_t)(now - seq.due) >= 0);
+}
+bool sequence_active(void) { return seq.live.size != 0; }
 void sequence_clear(void)
 {
   memset(&seq, 0, sizeof seq);
   for (int i = 0; i < 3; i++)
     seq.matrix[i][i] = 1;
   seq.rate = seq.goal = 1;
+  seq.identity = true;
+}
+static float rotate(unsigned i, position_t p);
+static void rotate_kernel(void)
+{
+  for (unsigned k = 0; k < seq.live.cfg.kernel; k++)
+    for (unsigned i = 0; i < 3; i++)
+      seq.kernel[k][i] = rotate(i, seq.live.kernel[k].p);
+}
+static unsigned segments(sequence_t c)
+{
+  return c.count - ((c.options & HOLD_LAST) && c.count > 1);
 }
 static void transform(transform_t t)
 {
@@ -44,6 +65,8 @@ static void transform(transform_t t)
   seq.offset[0] = t.offset.x_um;
   seq.offset[1] = t.offset.y_um;
   seq.offset[2] = t.offset.z_um;
+  seq.identity = !(t.mdeg[0] || t.mdeg[1] || t.mdeg[2]);
+  rotate_kernel();
 }
 static int begin(const uint8_t *p, unsigned n)
 {
@@ -104,7 +127,7 @@ int sequence_command(unsigned op, const uint8_t *p, unsigned n)
     if (n || !b->size || b->written != b->size)
       return NOT_READY;
     bool keep = seq.live.size && (b->cfg.options & KEEP_PHASE);
-    seq.segment = keep ? seq.segment * b->cfg.count / seq.live.cfg.count : 0;
+    seq.segment = keep ? seq.segment * segments(b->cfg) / segments(seq.live.cfg) : 0;
     if (!keep) {
       seq.tracking = false;
       seq.rate = seq.goal = 1;
@@ -114,6 +137,13 @@ int sequence_command(unsigned op, const uint8_t *p, unsigned n)
     seq.live = *b;
     *b = (bank_t){0};
     seq.playing = true;
+    rotate_kernel();
+    seq.cached = -1;
+    seq.denominator = (uint64_t)seq.live.cfg.hz * seq.live.cfg.step_us;
+    seq.increment = (1000000ull << 32) / seq.denominator;
+    seq.residue = (1000000ull << 32) % seq.denominator;
+    seq.carry = 0;
+    seq.scale_carry = 0;
     seq.loops = 0;
     seq.first = true;
     output_options(255, seq.live.cfg.options & LINEARIZE);
@@ -158,10 +188,7 @@ static const uint8_t *at(int j)
     j = j < 0 ? 0 : j >= count ? count - 1 : j;
   return arena.bytes + b->base + ((j + count) % count) * b->stride;
 }
-static float blend(float a, float b, float t)
-{
-  return a + (b - a) * t;
-}
+static float blend(float a, float b, float t) { return a + (b - a) * t; }
 // Use the high 16 fractional bits directly. Products fit in a signed
 // 32-bit word. Half-way phase offsets round away from zero.
 static void aperture(int j, unsigned t)
@@ -169,18 +196,21 @@ static void aperture(int j, unsigned t)
   field_t *raw = &target.field;
   const uint8_t *a = at(j), *b = at(j + 1);
   unsigned step = seq.live.cfg.kind == RAW ? 2 : 1;
-  bool uniform = true;
-  if (step == 2)
-    for (unsigned i = 1; i < CHANNELS; i++)
-      if (a[2 * i + 1] != a[1] || b[2 * i + 1] != b[1]) {
-        uniform = false;
-        break;
-      }
+  if (seq.cached != j) {
+    seq.cached = j;
+    seq.uniform = true;
+    if (step == 2)
+      for (unsigned i = 1; i < CHANNELS; i++)
+        if (a[2 * i + 1] != a[1] || b[2 * i + 1] != b[1]) {
+          seq.uniform = false;
+          break;
+        }
+  }
   uint8_t common = step == 1 ? 128 : a[1] + (((b[1] - a[1]) * (int)t + 32768) >> 16);
   for (unsigned i = 0; i < CHANNELS; i++, a += step, b += step) {
     int delta = (int8_t)(*b - *a);
     raw->ch[i].phase = *a + ((delta * (int)t + 32768 - (delta < 0)) >> 16);
-    raw->ch[i].level = uniform ? common : a[1] + (((b[1] - a[1]) * (int)t + 32768) >> 16);
+    raw->ch[i].level = seq.uniform ? common : a[1] + (((b[1] - a[1]) * (int)t + 32768) >> 16);
   }
   if (seq.live.cfg.options & CALIBRATED)
     calibrate_field();
@@ -222,6 +252,8 @@ static void track(float pos[3], float dt)
 }
 static float rotate(unsigned i, position_t p)
 {
+  if (seq.identity)
+    return i == 0 ? p.x_um : i == 1 ? p.y_um : p.z_um;
   const float *m = seq.matrix[i];
   return m[0] * p.x_um + m[1] * p.y_um + m[2] * p.z_um;
 }
@@ -232,7 +264,8 @@ static int32_t coord(float v)
 static bool spatial(int j, float t, float dt)
 {
   node_t a[4];
-  for (int k = 0; k < 4; k++)
+  bool spline = seq.live.cfg.interpolation == SPLINE;
+  for (int k = spline ? 0 : 1; k < (spline ? 4 : 3); k++)
     memcpy(a + k, at(j + k - 1), sizeof(node_t));
   sequence_t c = seq.live.cfg;
   float pos[3];
@@ -255,17 +288,28 @@ static bool spatial(int j, float t, float dt)
   for (unsigned i = 0; i < c.kernel; i++) {
     source_t q = seq.live.kernel[i];
     src[i] = q;
-    src[i].amp = amp * q.amp / 255.f + 0.5f;
-    src[i].p = (position_t){coord(pos[0] + rotate(0, q.p)), coord(pos[1] + rotate(1, q.p)),
-                            coord(pos[2] + rotate(2, q.p))};
+    src[i].amp = amp * q.amp * (1.f / 255.f) + 0.5f;
+    src[i].p = (position_t){coord(pos[0] + seq.kernel[i][0]), coord(pos[1] + seq.kernel[i][1]),
+                            coord(pos[2] + seq.kernel[i][2])};
   }
   return render(&renderer, src, c.kernel, &target.field);
+}
+static bool compose(uint32_t dt)
+{
+  sequence_t c = seq.live.cfg;
+  int j = seq.segment >> 32;
+  uint32_t fraction = c.interpolation == STEP ? 0 : (uint32_t)seq.segment;
+  if (c.kind == SPACE)
+    return spatial(j, fraction * (1.f / 4294967296.f), dt * 1e-6f);
+  aperture(j, fraction >> 16);
+  return true;
 }
 uint32_t sequence_tick(uint32_t now)
 {
   if (!seq.playing)
     return emitter_poll() ? 0 : UINT32_MAX;
   sequence_t c = seq.live.cfg;
+  unsigned ticks_due = !seq.first;
   if (seq.first) {
     seq.due = seq.last = now;
     seq.remainder = 0;
@@ -286,6 +330,7 @@ uint32_t sequence_tick(uint32_t now)
       seq.due += advance / c.hz;
       seq.remainder = advance % c.hz;
       missed_frames(late);
+      ticks_due += late;
     }
   }
   seq.remainder += 1000000u;
@@ -296,8 +341,21 @@ uint32_t sequence_tick(uint32_t now)
     seq.rate = blend(seq.rate, seq.goal, (float)d / seq.ease);
     seq.ease -= d;
   }
-  const uint64_t cycle = (uint64_t)c.count << 32;
-  seq.segment += (uint64_t)(dt * seq.rate * (4294967296.f / c.step_us));
+  const uint64_t cycle = (uint64_t)segments(c) << 32;
+  uint64_t advance = seq.increment * ticks_due;
+  seq.carry += seq.residue * ticks_due;
+  if (seq.carry >= seq.denominator) {
+    uint64_t extra = ticks_due == 1 ? 1 : seq.carry / seq.denominator;
+    advance += extra;
+    seq.carry -= extra * seq.denominator;
+  }
+  if (seq.rate != 1.f) {
+    uint32_t scale = seq.rate * 65536.f + 0.5f;
+    uint64_t scaled = (advance & 65535) * scale + seq.scale_carry;
+    seq.scale_carry = scaled;
+    advance = (advance >> 16) * scale + (scaled >> 16);
+  }
+  seq.segment += advance;
   if (seq.segment >= cycle) {
     unsigned wraps = seq.segment / cycle;
     seq.segment -= wraps * cycle;
@@ -313,14 +371,20 @@ uint32_t sequence_tick(uint32_t now)
     } else
       seq.loops += wraps;
   }
-  int j = seq.segment >> 32;
-  uint32_t fraction = c.interpolation == STEP ? 0 : (uint32_t)seq.segment;
-  if (c.kind == SPACE) {
-    if (!spatial(j, fraction * (1.f / 4294967296.f), dt * 1e-6f))
-      return 0;
-  } else
-    aperture(j, fraction >> 16);
-  if (emit(false))
+  if (!compose(dt) || emit(false))
     return 0;
   return seq.due - now;
+}
+int sequence_arm(void)
+{
+  if (!compose(0))
+    return IO_ERROR;
+  return prepare_field();
+}
+void sequence_release(uint32_t now)
+{
+  seq.first = false;
+  seq.last = now;
+  seq.due = now + 1000000u / seq.live.cfg.hz;
+  seq.remainder = 1000000u % seq.live.cfg.hz;
 }

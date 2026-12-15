@@ -2,7 +2,7 @@
 #include <stdint.h>
 #include <stddef.h>
 #include <stdbool.h>
-#define ARENA_BYTES (56u * 1024u)
+#define ARENA_BYTES (64u * 1024u)
 #define CHANNELS 84u
 #define SOURCES 8u
 #define CCM __attribute__((section(".ccmram"), aligned(8)))
@@ -37,6 +37,7 @@ typedef struct {
   position_t coordinates[CHANNELS];
 } umh_device_profile_t;
 extern const umh_device_profile_t device;
+extern uint32_t sound_speed_um_per_s;
 
 typedef struct {
   uint8_t phase, gain, enabled;

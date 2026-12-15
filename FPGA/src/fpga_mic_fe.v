@@ -1,8 +1,8 @@
 `timescale 1ns/1ps
 module fpga_mic_fe(input wire clk, d0, d1, input wire [31:0] ticks,
-    input wire period_start, swap_now, configure, timeout, seek, advance, read_done,
+    input wire period_start, swap_now, configure, fire, timeout, seek, advance, read_done,
     input wire [7:0] flags, input wire [47:0] args,
-    output wire mic_clk, output reg awake, overflow, done,
+    output reg [31:0] origin, output reg active, output wire mic_clk, output reg awake, overflow, done,
     output wire [7:0] ready, output reg density, output reg [15:0] word_out);
     reg warm = 0, slow = 0;
     reg [7:0] divider = 0;
@@ -25,7 +25,7 @@ module fpga_mic_fe(input wire clk, d0, d1, input wire [31:0] ticks,
     reg [6:0] n = 0;
     reg [6:0] width, periods, remaining;
     reg [15:0] gap, delay;
-    reg stream = 0, armed = 0, active = 0;
+    reg stream = 0, armed = 0, waiting = 0, external_gate = 0;
     reg [7:0] wr = 0, rd = 0;
     assign ready = wr - rd;
     wire full = density ? ready[7] : ready[6];
@@ -85,15 +85,19 @@ module fpga_mic_fe(input wire clk, d0, d1, input wire [31:0] ticks,
                 if (!active) done <= 1;
             end
         end
-        if (armed && (stream ? period_start : swap_now)) begin armed <= 0; active <= 1; end
+        if (fire) waiting <= 0;
+        if (armed && !waiting && ((stream || external_gate) ? period_start : swap_now)) begin
+            armed <= 0; active <= 1; origin <= ticks;
+        end
         if (configure || timeout) begin
             stream <= flags[1]; density <= flags[2];
             active <= 0;
             armed <= !timeout && flags[0];
+            waiting <= flags[3]; external_gate <= flags[3]; origin <= 0;
             delay <= flags[1] ? 16'd0 : args[15:0]; gap <= args[31:16];
             width <= args[38:32]; periods <= args[38:32]; remaining <= args[46:40];
             n <= 0; wr <= 0; rd <= 0; lane <= 8; overflow <= 0; done <= 0;
         end
     end
-    initial begin density = 0; awake = 0; overflow = 0; done = 0; end
+    initial begin active = 0; origin = 0; density = 0; awake = 0; overflow = 0; done = 0; end
 endmodule

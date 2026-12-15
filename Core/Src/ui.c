@@ -21,6 +21,13 @@ static void number(unsigned row, const char *s, uint32_t value)
   label(row, s);
   oled_ssd1315_draw_text(&oled, 126 - 6 * (10 - i), row * 8, b + i, 0);
 }
+static void hexadecimal(unsigned row, const char *name, unsigned value)
+{
+  const char digits[] = "0123456789ABCDEF";
+  char text[] = {'0', 'x', digits[value >> 4 & 15], digits[value & 15], 0};
+  label(row, name);
+  oled_ssd1315_draw_text(&oled, 102, row * 8, text, 0);
+}
 static void draw(void)
 {
   status_t s;
@@ -28,8 +35,10 @@ static void draw(void)
   oled_ssd1315_clear(&oled);
   if (!page) {
     label(0, "UMH 84   STATUS");
-    number(2, "MODE", s.mode);
-    number(3, "FPGA", s.link);
+    static const char *const modes[] = {"IDLE", "DIR", "SEQ", "ENV", "CAL"};
+    label(2, "MODE");
+    oled_ssd1315_draw_text(&oled, 102, 16, modes[s.mode], 0);
+    hexadecimal(3, "FPGA", s.link);
     number(4, "SYNC", s.role);
     number(5, "LOCK", s.locked);
     number(6, "MIC", s.ready);
@@ -43,7 +52,7 @@ static void draw(void)
   } else {
     label(0, "UMH 84   SYSTEM");
     number(2, "CPU PER MIL", s.load_permille);
-    number(3, "FAULTS", s.faults);
+    hexadecimal(3, "FAULTS", s.faults);
     number(4, "MISSED", s.missed);
     label(7, "K3  STOP");
   }

@@ -22,7 +22,8 @@ module umh_fpga_top (
         reserved_inputs <= pad_meta;
     end
     assign spi_mic_miso = 1'b0;
-    wire [31:0] ticks;
+    wire [31:0] ticks, origin;
+    wire active, prepared, idle;
     wire [7:0] op, flags, data, address, ready;
     wire [47:0] args;
     wire [23:0] grb;
@@ -33,22 +34,28 @@ module umh_fpga_top (
     wire [7:0] status = {underrun,done,overflow,awake,locked,modulating,running,credit};
     fpga_pll_clk clocks(fpga_clk_8m,commit,pll_clk,locked,ticks,timeout);
     fpga_spi_slave link(pll_clk,fpga_cs_n,spi1_sck,spi1_mosi,spi1_miso,
-        ticks,reserved_inputs,status,ready,fill,mic_word,density,op,flags,data,args,address,staging,push,
+        ticks,origin,prepared,reserved_inputs,status,ready,fill,mic_word,density,op,flags,data,args,address,staging,push,
         commit,seek,advance,grb,timeout);
     // Register command fanout before it reaches FIFO pointers and the builder.
+    reg fade = 0, full = 0, guard = 0, fire = 0, realign = 0;
     reg stop = 0, load = 0, set_mod = 0, configure = 0, read_done = 0;
     always @(posedge pll_clk) begin
-        stop <= timeout || (commit && op == 4);
-        load <= commit && (op == 2 || (op == 1 && !flags[1]));
+        stop <= timeout || (commit && op == 4 && !flags[0]);
+        fade <= commit && op == 4 && flags[0];
+        full <= op == 1;
+        load <= commit && (op == 2 || op == 1);
+        guard <= commit && op == 9;
+        fire <= commit && op == 10;
+        realign <= commit && op == 10 && !active && (idle || prepared);
         set_mod <= commit && op == 5;
         configure <= commit && op == 7;
         read_done <= commit && op == 8;
     end
-    fpga_tx_synth tx(pll_clk,stop,load,set_mod,
-        staging,push,address,data,flags,args[7:0],args[15:8],credit,running,modulating,
+    fpga_tx_synth tx(pll_clk,stop,fade,load,full,set_mod,guard,fire,realign,
+        staging,push,address,data,flags,args[7:0],prepared,idle,credit,running,modulating,
         fill,underrun,period_start,swap_now,us_tx);
     fpga_mic_fe mic(pll_clk,mic_data_0,mic_data_1,ticks,period_start,swap_now,
-        configure,timeout,seek,advance,read_done,
-        flags,args,mic_clk,awake,overflow,done,ready,density,mic_word);
+        configure,fire,timeout,seek,advance,read_done,
+        flags,args,origin,active,mic_clk,awake,overflow,done,ready,density,mic_word);
     fpga_ws2812 leds(pll_clk,grb,rgb_data);
 endmodule

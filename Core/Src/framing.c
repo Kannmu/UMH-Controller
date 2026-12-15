@@ -3,7 +3,8 @@
 
 // Consume at most one frame. A header can straddle any CDC OUT boundary.
 // The caller retains the unread suffix in the endpoint slot.
-unsigned v8_parse(packet_t *packet, unsigned *used, const uint8_t *data, unsigned bytes, bool *ready)
+unsigned v8_parse(packet_t *packet, unsigned *used, const uint8_t *data, unsigned bytes,
+                  bool *ready)
 {
   uint8_t *b = (uint8_t *)packet;
   unsigned i = 0;
@@ -20,7 +21,7 @@ unsigned v8_parse(packet_t *packet, unsigned *used, const uint8_t *data, unsigne
       b[(*used)++] = v;
       if (*used < sizeof(header_t))
         continue;
-      if (packet->h.bytes > PAYLOAD || packet->h.result || packet->h.reserved) {
+      if (packet->h.bytes > PAYLOAD || packet->h.result) {
         *used = 0;
         continue;
       }

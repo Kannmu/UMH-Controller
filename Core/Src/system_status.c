@@ -4,8 +4,15 @@
 
 static volatile uint32_t time_wrap_count;
 static uint8_t time_ready;
-static uint32_t sync_edge_tick;
-static uint8_t sync_edge_valid;
+static volatile uint32_t sync_edge_tick;
+static volatile uint8_t sync_edge_valid, sync_fresh;
+uint32_t system_capture(void)
+{
+  sync_edge_tick = TIM2->CCR3;
+  sync_edge_valid = 1u;
+  sync_fresh = 1u;
+  return sync_edge_tick;
+}
 
 void system_sync_set_monitor(uint8_t enabled)
 {
@@ -18,7 +25,7 @@ void system_sync_set_monitor(uint8_t enabled)
   TIM2->CCER = 0u;
   TIM2->SR = ~(TIM_SR_CC3IF | TIM_SR_CC3OF);
   sync_edge_tick = 0u;
-  sync_edge_valid = 0u;
+  sync_edge_valid = sync_fresh = 0u;
   if (enabled != 0u) {
     HAL_GPIO_Init(SYNC_IN_GPIO_Port, &sync_input);
     TIM2->CCER = TIM_CCER_CC3E;
@@ -80,9 +87,12 @@ uint64_t system_time_us(void)
 
 void system_sync_snapshot(umh_sync_status_t *snapshot)
 {
+  uint32_t primask = __get_PRIMASK();
+  __disable_irq();
   uint32_t capture_status = TIM2->SR;
-  uint32_t flags = 0u;
-  if ((capture_status & TIM_SR_CC3IF) != 0u) {
+  uint32_t flags = sync_fresh ? UMH_SYNC_FRESH : 0u;
+  sync_fresh = 0u;
+  if (!(TIM2->DIER & TIM_DIER_CC3IE) && (capture_status & TIM_SR_CC3IF) != 0u) {
     sync_edge_tick = TIM2->CCR3;
     sync_edge_valid = 1u;
     flags |= UMH_SYNC_FRESH;
@@ -97,6 +107,7 @@ void system_sync_snapshot(umh_sync_status_t *snapshot)
   snapshot->device_time_us = system_time_us();
   snapshot->edge_tick_us = sync_edge_tick;
   snapshot->flags = flags;
+  __set_PRIMASK(primask);
 }
 
 void configureTimerForRunTimeStats(void) { }

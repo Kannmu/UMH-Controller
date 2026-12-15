@@ -6,8 +6,8 @@
 int main(void)
 {
   const header_t bad = {V8_MAGIC, SEQ_WRITE, 0, 25, PAYLOAD + 1, 0};
-  packet_t feed = {.h = {V8_MAGIC, ENV_FEED, 0, 26, PAYLOAD, 0}};
-  const header_t stop = {V8_MAGIC, ESTOP, 0, 27, 0, 0};
+  packet_t feed = {.h = {V8_MAGIC, DIRECT, 0, 26, PAYLOAD, NO_ACK}};
+  const header_t stop = {V8_MAGIC, SEQ_PLAY, 0, 27, 0, WAIT_SYNC};
   for (unsigned i = 0; i < PAYLOAD; i++)
     feed.data[i] = i;
   uint8_t wire[3 + sizeof bad + sizeof feed + sizeof stop] = {0, 0x4d, 0x4d};

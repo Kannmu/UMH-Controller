@@ -14,7 +14,6 @@ typedef struct {
   float a_re[CHANNELS], a_im[CHANNELS], sort[CHANNELS], gates[16 * 8];
   renderer_t renderer;
   struct {
-    uint8_t header[12];
     int16_t iq[512];
   } capture;
 } solver_t;
@@ -36,7 +35,14 @@ int decode_field(const uint8_t *data, unsigned bytes, bool fixed);
 int emit(bool force);
 int emit_rgb(rgb_t color);
 void emitter_init(void);
-int guard(unsigned steps, unsigned brightness);
+uint8_t master_gain(void);
+int guard(unsigned steps, unsigned brightness, unsigned master);
+bool program_guard(bool probe);
+int steer(const uint8_t *data, unsigned n);
+int prepare_field(void);
+int sequence_arm(void);
+void sequence_release(uint32_t now);
+int envelope_arm(void);
 int emitter_poll(void);
 int fade(void);
 void emitter_reset(void);
@@ -44,10 +50,11 @@ int fixed_aperture(void);
 uint8_t scalar(uint8_t value);
 int sequence_command(unsigned op, const uint8_t *p, unsigned n);
 uint32_t sequence_tick(uint32_t now);
+bool sequence_active(void);
+bool sequence_due(uint32_t now);
 void sequence_clear(void);
 int envelope_command(unsigned op, const uint8_t *p, unsigned n, packet_t *reply);
-int envelope_poll(void);
-int envelope_fade(void);
+int envelope_poll(uint32_t previous);
 void envelope_clear(void);
 
 void emergency(void);
@@ -61,7 +68,7 @@ int route(const packet_t *req, packet_t *reply);
 void wake_comms(void);
 void wake_comms_isr(void);
 // A burst of 12 + 320 bytes at 42.5 MHz occupies 62.5 us on the wire.
-// The DMA status prefix and the final USB metadata share their 12 bytes.
+// The DMA target follows the USB header and stream metadata.
 typedef struct {
   header_t h;
   stream_t info;
@@ -73,7 +80,6 @@ void stream_publish(void);
 void stream_reset(void);
 void us_calibration_run(profile_t *p, cal_status_t *status);
 int measure(const field_t *f, const sense_t *s, uint32_t burst_us);
-unsigned ramp_step(void);
 void output_options(unsigned gain, bool linear);
 void calibrate_field(void);
 void apply_raw(const field_t *raw, bool calibrated);

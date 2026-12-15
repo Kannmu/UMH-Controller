@@ -9,8 +9,7 @@
 #define UMH_FAST_TRIG_SIZE 1024u
 #define UMH_FAST_TRIG_MASK (UMH_FAST_TRIG_SIZE - 1u)
 
-/* const: the table is never written, so it lives in flash .rodata and costs no
- * SRAM1 (the 96 KiB SRAM1 bank is the scarce resource on this board). */
+// Copied to zero-wait CCM by startup.
 extern const int16_t umh_fast_sin_table[UMH_FAST_TRIG_SIZE];
 
 /* Hardware single-precision square root.
@@ -30,17 +29,11 @@ static inline float umh_sqrtf(float x)
 {
 #if defined(__arm__) && defined(__VFP_FP__)
   float result;
-  __asm__ ("vsqrt.f32 %0, %1" : "=t" (result) : "t" (x));
+  __asm__("vsqrt.f32 %0, %1" : "=t"(result) : "t"(x));
   return result;
 #else
   return sqrtf(x);
 #endif
-}
-
-/* |(re, im)| in one VSQRT plus the two FMAs that build the sum of squares. */
-static inline float umh_hypotf(float re, float im)
-{
-  return umh_sqrtf(fmaf(re, re, im * im));
 }
 
 #endif

@@ -76,7 +76,10 @@ int main(void)
 {
 
   /* USER CODE BEGIN 1 */
-
+  // The startup copy of .data targets SRAM1 only.
+  extern uint32_t _sccm_ro[], _eccm_ro[], _siccm_ro[];
+  const uint32_t *source = _siccm_ro;
+  for (uint32_t *p = _sccm_ro; p < _eccm_ro; ++p) *p = *source++;
   /* USER CODE END 1 */
 
   /* MCU Configuration--------------------------------------------------------*/

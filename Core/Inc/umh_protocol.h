@@ -11,6 +11,7 @@ enum opcode {
   ESTOP,
   SYNC_SET,
   SYNC_GET,
+  MEDIUM,
   DIRECT = 0x20,
   GUARD,
   RGB,
@@ -29,11 +30,13 @@ enum opcode {
   MIC_STOP,
   MIC_READ,
   MIC_DATA,
+  MIC_ORIGIN,
   CAL_START = 0x60,
   CAL_STATUS,
   CAL_READ,
   CAL_COMMIT
 };
+enum request_flags { NO_ACK = 1, WAIT_SYNC = 2 };
 enum result { OK, INVALID, BUSY, UNLOCKED, IO_ERROR, NOT_READY, UNSUPPORTED };
 enum kind { RAW, PHASE, SPACE, PLANE };
 enum options { CALIBRATED = 1, LINEARIZE = 2, COLOR = 4, KEEP_PHASE = 8, HOLD_LAST = 16 };
@@ -54,7 +57,7 @@ typedef struct {
   uint16_t magic;
   uint8_t op, result;
   uint32_t seq;
-  uint16_t bytes, reserved;
+  uint16_t bytes, flags;
 } header_t;
 typedef struct {
   header_t h;
@@ -91,7 +94,7 @@ typedef struct {
   uint8_t width, count, flags, reserved;
 } sense_t;
 typedef struct {
-  uint32_t first, time_us;
+  uint32_t first, origin_us;
   uint8_t count, flags, width, overflow;
 } stream_t;
 typedef struct {
@@ -120,5 +123,7 @@ WIRE_SIZE(stream_t, 12);
 WIRE_SIZE(status_t, 28);
 WIRE_SIZE(sync_t, 32);
 WIRE_SIZE(cal_status_t, 112);
-_Static_assert(offsetof(packet_t, data) == 12 && PAYLOAD >= sizeof(umh_device_profile_t), "CDC payload");
-unsigned v8_parse(packet_t *packet, unsigned *used, const uint8_t *data, unsigned bytes, bool *ready);
+_Static_assert(offsetof(packet_t, data) == 12 && PAYLOAD >= sizeof(umh_device_profile_t),
+               "CDC payload");
+unsigned v8_parse(packet_t *packet, unsigned *used, const uint8_t *data, unsigned bytes,
+                  bool *ready);

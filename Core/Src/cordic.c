@@ -22,7 +22,6 @@
 #include "umh_utils.h"
 #include <math.h>
 #include <stdint.h>
-#include <string.h>
 
 /* USER CODE BEGIN 0 */
 
@@ -55,224 +54,42 @@ void HAL_CORDIC_MspInit(CORDIC_HandleTypeDef *h)
     __HAL_RCC_CORDIC_CLK_ENABLE();
 }
 
-#define UMH_CORDIC_CHUNK 96u
-#define UMH_CORDIC_Q31_SCALE 2147483648.0f
-#define UMH_CORDIC_PHASE_SCALE (2147483648.0f / UMH_PI)
-
-static __attribute__((section(".ccmram"))) int32_t umh_cordic_in[UMH_CORDIC_CHUNK * 2u];
-static __attribute__((section(".ccmram"))) int32_t umh_cordic_out[UMH_CORDIC_CHUNK];
-static int8_t umh_cordic_trig_state;
-static int8_t umh_cordic_phase_state;
-
-static HAL_StatusTypeDef umh_cordic_config(uint32_t function, uint32_t nb_write, uint32_t nb_read)
+// With DMA disabled the G4 stalls an RDATA read until that result is
+// ready. Rendering overlaps this latency with the next vector sum.
+void polar_begin(void)
 {
-  CORDIC_ConfigTypeDef config;
-  memset(&config, 0, sizeof(config));
-  config.Function = function;
-  config.Scale = CORDIC_SCALE_0;
-  config.InSize = CORDIC_INSIZE_32BITS;
-  config.OutSize = CORDIC_OUTSIZE_32BITS;
-  config.NbWrite = nb_write;
-  config.NbRead = nb_read;
-  config.Precision = CORDIC_PRECISION_6CYCLES;
-  return HAL_CORDIC_Configure(&hcordic, &config);
+  CORDIC->CSR =
+      CORDIC_FUNCTION_PHASE | CORDIC_PRECISION_6CYCLES | CORDIC_NBWRITE_2 | CORDIC_NBREAD_2;
 }
-
-static int umh_cordic_calculate(const int32_t *in, int32_t *out, uint32_t count)
+int umh_cordic_sincos_batch(const float *angles, float *sn, float *cs, uint32_t count)
 {
-  if (count == 0u)
-    return 0;
-  if (HAL_CORDIC_Calculate(&hcordic, in, out, count, 20u) != HAL_OK) {
-
-    return -1;
+  CORDIC->CSR =
+      CORDIC_FUNCTION_SINE | CORDIC_PRECISION_6CYCLES | CORDIC_NBWRITE_2 | CORDIC_NBREAD_2;
+  for (unsigned i = 0; i < count; i++) {
+    float turns = angles[i] * (1.f / UMH_TWO_PI);
+    // Q1.31 in units of pi. Double in unsigned arithmetic so the two
+    // representations of a half turn map to the same -pi endpoint.
+    int32_t angle = (int32_t)((turns - roundf(turns)) * 0x1p31f);
+    CORDIC->WDATA = (uint32_t)angle * 2u;
+    CORDIC->WDATA = INT32_MAX;
+    sn[i] = (int32_t)CORDIC->RDATA * 0x1p-31f;
+    cs[i] = (int32_t)CORDIC->RDATA * 0x1p-31f;
   }
   return 0;
 }
-
-static float umh_cordic_wrap_pi(float value)
+int umh_cordic_phase_batch(const float *re, const float *im, float *phase, uint32_t count)
 {
-  if (value > UMH_PI || value < -UMH_PI) {
-    float k = value * (1.0f / UMH_TWO_PI);
-    int32_t n = (k >= 0.0f) ? (int32_t)(k + 0.5f) : (int32_t)(k - 0.5f);
-    value -= (float)n * UMH_TWO_PI;
-  }
-  return value;
-}
-
-static int32_t umh_cordic_angle_q31(float angle)
-{
-  float scaled;
-  angle = umh_cordic_wrap_pi(angle);
-  scaled = angle * (UMH_CORDIC_Q31_SCALE / UMH_PI);
-  if (scaled >= 2147483647.0f)
-    return 2147483647;
-  if (scaled <= -2147483648.0f)
-    return (int32_t)0x80000000;
-  return (int32_t)scaled;
-}
-
-/* Raw helpers without self-test: used by the self-test itself. */
-static int umh_cordic_trig_raw(uint32_t function, const float *angles, float *out, uint32_t count)
-{
-  uint32_t i, j;
-  if (count == 0u)
-    return 0;
-  if (umh_cordic_config(function, CORDIC_NBWRITE_2, CORDIC_NBREAD_1) != HAL_OK)
-    return -1;
-  for (i = 0u; i < count; i += UMH_CORDIC_CHUNK) {
-    uint32_t n = count - i;
-    if (n > UMH_CORDIC_CHUNK)
-      n = UMH_CORDIC_CHUNK;
-    // ARG2 persists across CORDIC function switches. Explicitly supply
-    // unit magnitude after every PHASE -> SINE/COSINE transition.
-    for (j = 0u; j < n; ++j) {
-      umh_cordic_in[2 * j] = umh_cordic_angle_q31(angles[i + j]);
-      umh_cordic_in[2 * j + 1] = INT32_MAX;
+  CORDIC->CSR = CORDIC_FUNCTION_PHASE | CORDIC_PRECISION_6CYCLES | CORDIC_NBWRITE_2;
+  for (unsigned i = 0; i < count; i++) {
+    float scale = fmaxf(fabsf(re[i]), fabsf(im[i]));
+    if (scale <= 1.e-12f) {
+      phase[i] = 0;
+      continue;
     }
-    if (umh_cordic_calculate(umh_cordic_in, umh_cordic_out, n) != 0)
-      return -2;
-    for (j = 0u; j < n; ++j)
-      out[i + j] = (float)umh_cordic_out[j] * (1.0f / UMH_CORDIC_Q31_SCALE);
+    scale = 0x1p30f / scale;
+    CORDIC->WDATA = (int32_t)(re[i] * scale);
+    CORDIC->WDATA = (int32_t)(im[i] * scale);
+    phase[i] = (int32_t)CORDIC->RDATA * (UMH_PI * 0x1p-31f);
   }
   return 0;
 }
-
-static int umh_cordic_phase_raw(const float *real, const float *imag, float *phase, uint32_t count)
-{
-  uint32_t i, j;
-  if (count == 0u)
-    return 0;
-  if (umh_cordic_config(CORDIC_FUNCTION_PHASE, CORDIC_NBWRITE_2, CORDIC_NBREAD_1) != HAL_OK)
-    return -1;
-  for (i = 0u; i < count; i += UMH_CORDIC_CHUNK) {
-    uint32_t n = count - i;
-    if (n > UMH_CORDIC_CHUNK)
-      n = UMH_CORDIC_CHUNK;
-    for (j = 0u; j < n; ++j) {
-      float re = real[i + j];
-      float im = imag[i + j];
-      float scale = fmaxf(fabsf(re), fabsf(im));
-      if (scale > 1.0e-12f) {
-        re *= 0.5f / scale;
-        im *= 0.5f / scale;
-      } else {
-        re = 0.0f;
-        im = 0.0f;
-      }
-      if (re > 1.0f)
-        re = 1.0f;
-      if (re < -1.0f)
-        re = -1.0f;
-      if (im > 1.0f)
-        im = 1.0f;
-      if (im < -1.0f)
-        im = -1.0f;
-      umh_cordic_in[2u * j] = (int32_t)(re * 2147483647.0f);
-      umh_cordic_in[2u * j + 1u] = (int32_t)(im * 2147483647.0f);
-    }
-    if (umh_cordic_calculate(umh_cordic_in, umh_cordic_out, n) != 0)
-      return -2;
-    for (j = 0u; j < n; ++j)
-      phase[i + j] = umh_cordic_wrap_pi((float)umh_cordic_out[j] * (1.0f / UMH_CORDIC_PHASE_SCALE));
-  }
-  return 0;
-}
-
-static int8_t umh_cordic_selftest_trig(void)
-{
-  float angles[2];
-  float sn[2], cs[2];
-  angles[0] = UMH_PI * 0.5f;
-  angles[1] = UMH_PI * 0.25f;
-  if (umh_cordic_trig_raw(CORDIC_FUNCTION_SINE, angles, sn, 2u) != 0)
-    return -1;
-  if (umh_cordic_trig_raw(CORDIC_FUNCTION_COSINE, angles, cs, 2u) != 0)
-    return -1;
-  if (fabsf(sn[0] - 1.0f) > 2.0e-2f || fabsf(cs[0]) > 2.0e-2f) {
-    return -1;
-  }
-  if (fabsf(sn[1] - 0.70710678f) > 2.0e-2f || fabsf(cs[1] - 0.70710678f) > 2.0e-2f) {
-    return -1;
-  }
-  return 1;
-}
-
-static int8_t umh_cordic_selftest_phase(void)
-{
-  float re[2], im[2], ph[2];
-  re[0] = 1.0f;
-  im[0] = 0.0f;
-  re[1] = 0.0f;
-  im[1] = 1.0f;
-  if (umh_cordic_phase_raw(re, im, ph, 2u) != 0)
-    return -1;
-  if (fabsf(ph[0]) > 2.0e-2f) {
-    return -1;
-  }
-  if (fabsf(ph[1] - UMH_PI * 0.5f) > 2.0e-2f) {
-    return -1;
-  }
-  return 1;
-}
-
-int umh_cordic_sincos_batch(const float *angles, float *sin_out, float *cos_out, uint32_t count)
-{
-  if (angles == NULL || sin_out == NULL || cos_out == NULL)
-    return -1;
-  if (umh_cordic_trig_state == 0)
-    umh_cordic_trig_state = umh_cordic_selftest_trig();
-  if (umh_cordic_trig_state < 0)
-    return -2;
-  if (umh_cordic_trig_raw(CORDIC_FUNCTION_SINE, angles, sin_out, count) != 0)
-    return -3;
-  if (umh_cordic_trig_raw(CORDIC_FUNCTION_COSINE, angles, cos_out, count) != 0)
-    return -4;
-  return 0;
-}
-
-int umh_cordic_phase_batch(const float *real, const float *imag, float *phase_rad, uint32_t count)
-{
-  if (real == NULL || imag == NULL || phase_rad == NULL)
-    return -1;
-  if (umh_cordic_phase_state == 0)
-    umh_cordic_phase_state = umh_cordic_selftest_phase();
-  if (umh_cordic_phase_state < 0)
-    return -2;
-  return umh_cordic_phase_raw(real, imag, phase_rad, count) == 0 ? 0 : -3;
-}
-
-int umh_cordic_phase8_batch(const float *real, const float *imag, uint8_t *phase_codes, uint32_t count)
-{
-  uint32_t i;
-  if (real == NULL || imag == NULL || phase_codes == NULL)
-    return -1;
-  if (count == 0u)
-    return 0;
-  if (umh_cordic_phase_state == 0)
-    umh_cordic_phase_state = umh_cordic_selftest_phase();
-  if (umh_cordic_phase_state < 0)
-    return -2;
-  /* Direct CSR/WDATA/RDATA access.  The HAL polling helper re-arms its own
-   * timeout bookkeeping and calls HAL_GetTick() for every word; the 84-channel
-   * finalize runs at up to 2 kHz, so the register path keeps the CORDIC
-   * pipeline busy instead of spending most of its time in the wrapper. */
-  CORDIC->CSR = (uint32_t)(CORDIC_FUNCTION_PHASE | CORDIC_PRECISION_6CYCLES | CORDIC_NBWRITE_2);
-  for (i = 0u; i < count; ++i) {
-    float re = real[i];
-    float im = imag[i];
-    int32_t out_q31;
-    CORDIC->WDATA = (int32_t)(re * 2147483647.0f);
-    CORDIC->WDATA = (int32_t)(im * 2147483647.0f);
-    uint32_t deadline = TIM2->CNT;
-    while (!(CORDIC->CSR & CORDIC_CSR_RRDY))
-      if (TIM2->CNT - deadline > 10)
-        return -3;
-    out_q31 = (int32_t)CORDIC->RDATA;
-    /* Phase result is angle/pi in Q1.31; the 8-bit wire code is
-     * angle/(2*pi)*256 = out_q31/2^24, rounded to nearest. */
-    phase_codes[i] = (uint8_t)((uint32_t)(((uint32_t)out_q31 + (1u << 23)) >> 24) & 0xFFu);
-  }
-  return 0;
-}
-
-/* USER CODE END 1 */
