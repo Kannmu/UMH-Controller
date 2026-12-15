@@ -2,7 +2,7 @@
 
 ## 写入任务
 
-- 每个写入任务先 `git fetch origin`，再基于 `origin/master` 执行 `git worktree add --no-track -b task/<ID> <系统 TEMP 目录> origin/master`，并把 DSH 工作目录切到该任务工作树。
+- 每个写入任务基于 `main` 执行 `git worktree add --no-track -b task/<ID> <系统 TEMP 目录> main`，并把 DSH 工作目录切到该任务工作树。
 - 主工作树只用于发布；共享文件同一时间只交给一个 Agent 修改。
 - 同一任务只用一个分支和 worktree。中断时先提交可恢复的进度并标明未发布，续做用原分支。
 - 不 stash 或清理他人的工作树；不要覆盖未提交的用户内容。
