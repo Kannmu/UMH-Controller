@@ -86,45 +86,10 @@ static __attribute__((always_inline)) inline void cal_normalize_phasor(float *re
   }
 }
 
-static int differential(const uint8_t *phase, const uint8_t *level, uint8_t count, uint16_t start,
-                        uint16_t step, uint8_t width, uint32_t burst_us, uint8_t repeats,
-                        float *out)
-{
-  sense_t config = {start, step, width, count, 0, 0};
-  field_t f;
-  int16_t *iq = arena.solver.capture.iq;
-  memset(out, 0, count * 8 * sizeof(float));
-  for (unsigned r = 0; r < 2u * repeats; r++) {
-    for (unsigned i = 0; i < CHANNELS; i++)
-      f.ch[i] = (channel_t){phase[i] + (r & 1) * 128, level[i]};
-    if (measure(&f, &config, burst_us))
-      return -1;
-    float sign = (r & 1) ? -1.f : 1.f;
-    for (unsigned g = 0; g < count; g++)
-      for (unsigned m = 0; m < 4; m++) {
-        out[g * 8 + 2 * m] += sign * iq[g * 8 + m];
-        out[g * 8 + 2 * m + 1] += sign * iq[g * 8 + m + 4];
-      }
-    vTaskDelay(pdMS_TO_TICKS(10));
-  }
-  for (unsigned k = 0; k < count * 8u; k++)
-    out[k] *= 0.5f / repeats;
-  return 0;
-}
-#define CAL_ECHO_LEVEL 16u /* single channel, linear echo regime  */
-#define CAL_ECHO_REPEATS 8u
-/* Per-block reverberation margin.  The measured quantity is a double
- * difference (0/180 phase cycle and echo-minus-preecho gate difference), so a
- * residual of the previous burst that is constant across the gate window
- * cancels exactly; what must decay is only the part that changes between the
- * pre-echo and the echo gate.  The mirror-image path is at most
- * 2*(2*250 mm + 7 mm) = 1014 mm, i.e. 2.96 ms of flight time, so 10 ms covers
- * three round trips of the deepest allowed table position and 25 of a typical
- * 100 mm one.  Was 20 ms, which double-counted the margin. */
-#define CAL_ECHO_BURST_TAIL_US 2500u /* event-table swap margin             */
+#define CAL_ECHO_LEVEL 16u
+#define CAL_ECHO_REPEATS 4u /* opposite-phase pairs */
 #define CAL_ECHO_A_START 8u          /* A profile: 200 .. 1775 us           */
 #define CAL_ECHO_A_GATES 64u
-#define CAL_ECHO_A_REPEATS 4u
 #define CAL_ECHO_A_CHANNELS 6u
 #define CAL_ECHO_ONSET_LAT_US 95.0f /* t50 detector latency (bench)        */
 #define CAL_ECHO_B_GATES 16u
@@ -146,7 +111,6 @@ static int differential(const uint8_t *phase, const uint8_t *level, uint8_t coun
 #define CAL_ECHO_VERIFY_LEVEL 8u
 #define CAL_ECHO_VERIFY_CHANNELS 3u /* 3 x level 8 keeps the mic linear    */
 #define CAL_ECHO_VERIFY_SETS 4u     /* per microphone                      */
-#define CAL_ECHO_VERIFY_REPEATS 4u
 #define CAL_ECHO_VERIFY_MIN_DB (-0.5f)
 static uint8_t cal_echo_dead[CAL_CHANNELS];
 static uint8_t cal_echo_n[CAL_CHANNELS];
@@ -155,7 +119,7 @@ typedef struct {
   float v_mm;     /* emitter plane -> reflector */
   float t_on_us;  /* echo t50 for h = 30 mm     */
   uint16_t start; /* B gate start (25 us units) */
-  uint32_t burst_us;
+  uint16_t quiet_ms;
   uint16_t base_mask; /* gates averaged as baseline */
   uint16_t echo_mask; /* gates averaged as echo     */
 } cal_echo_plan_t;
@@ -225,15 +189,39 @@ static float cal_echo_onset(const float *prof, uint8_t mic, float *peak)
   return -1.0f;
 }
 
-static int cal_echo_single(uint8_t channel, uint8_t level, uint8_t gate_count, uint16_t start,
-                           uint16_t step, uint8_t width, uint32_t burst_us, uint8_t repeats,
-                           float *out)
+// Each profile is contiguous. Two carrier periods cover the FPGA build and
+// swap; leave ten and stop driving as soon as the final gate has settled.
+static int differential(field_t *f, uint16_t start, uint8_t width, uint8_t count,
+                        uint16_t quiet_ms, float *out)
 {
-  uint8_t phase[CAL_CHANNELS], lv[CAL_CHANNELS];
-  memset(phase, 0, sizeof(phase));
-  memset(lv, 0, sizeof(lv));
-  lv[channel] = level;
-  return differential(phase, lv, gate_count, start, step, width, burst_us, repeats, out);
+  sense_t config = {start, width, width, count, 0, 0};
+  uint32_t burst_us = (start + width * count + 10u) * 25u;
+  const int16_t *iq = arena.solver.capture.iq;
+  memset(out, 0, count * 8 * sizeof(float));
+  for (unsigned r = 0; r < 2u * CAL_ECHO_REPEATS; r++) {
+    if (measure(f, &config, burst_us))
+      return -1;
+    float sign = (r & 1) ? -1.f : 1.f;
+    for (unsigned g = 0; g < count; g++)
+      for (unsigned m = 0; m < CAL_MICS; m++) {
+        out[g * 8 + 2 * m] += sign * iq[g * 8 + m];
+        out[g * 8 + 2 * m + 1] += sign * iq[g * 8 + m + 4];
+      }
+    for (unsigned i = 0; i < CHANNELS; i++)
+      f->ch[i].phase ^= 128;
+    vTaskDelay(pdMS_TO_TICKS(quiet_ms));
+  }
+  for (unsigned k = 0; k < count * 8u; k++)
+    out[k] *= 0.5f / CAL_ECHO_REPEATS;
+  return 0;
+}
+
+static int cal_echo_single(uint8_t channel, uint16_t start, uint8_t width, uint8_t count,
+                           uint16_t quiet_ms, float *out)
+{
+  field_t f = {0};
+  f.ch[channel].level = CAL_ECHO_LEVEL;
+  return differential(&f, start, width, count, quiet_ms, out);
 }
 
 /* Stage A: table distance from the echo onset of a few ring channels. */
@@ -243,7 +231,6 @@ static int cal_echo_table(float c_mm_us, float *v_out, us_cal_progress_cb_t prog
   float v_list[CAL_ECHO_A_CHANNELS * CAL_MICS];
   uint16_t nv = 0u;
   uint8_t i, m, used = 0u;
-  uint32_t burst = ((uint32_t)CAL_ECHO_A_START + CAL_ECHO_A_GATES) * 25u + CAL_ECHO_BURST_TAIL_US;
   for (i = 0u; i < CAL_CHANNELS && used < CAL_ECHO_A_CHANNELS; ++i) {
     float px = (float)cal_profile->coordinates[i].x_um * 0.001f;
     float py = (float)cal_profile->coordinates[i].y_um * 0.001f;
@@ -251,8 +238,7 @@ static int cal_echo_table(float c_mm_us, float *v_out, us_cal_progress_cb_t prog
     if (r < 25.0f || r > 35.0f)
       continue;
     ++used;
-    if (cal_echo_single(i, CAL_ECHO_LEVEL, CAL_ECHO_A_GATES, CAL_ECHO_A_START, 1u, 1u, burst,
-                        CAL_ECHO_A_REPEATS, prof) != 0)
+    if (cal_echo_single(i, CAL_ECHO_A_START, 1u, CAL_ECHO_A_GATES, 10u, prof) != 0)
       return -1;
     for (m = 0u; m < CAL_MICS; ++m) {
       float peak, g, t, re, h = cal_hdist_mm(m, i);
@@ -286,9 +272,9 @@ static int cal_echo_make_plan(float v_mm, float c_mm_us, cal_echo_plan_t *plan)
   if (start < 6)
     start = 6;
   plan->start = (uint16_t)start;
-  plan->burst_us =
-      ((uint32_t)plan->start + CAL_ECHO_B_GATES * CAL_ECHO_B_WIDTH) * 25u + CAL_ECHO_BURST_TAIL_US;
   second = 2.0f * (2.0f * v_mm + CAL_SRC_Z_MM) / c_mm_us;
+  // Wait at least three double echoes or 5 ms, plus one tick for rounding.
+  plan->quiet_ms = 1u + (uint16_t)fmaxf(5.f, ceilf(second * .003f));
   end = plan->t_on_us + 400.0f;
   if (plan->t_on_us + 0.8f * second < end)
     end = plan->t_on_us + 0.8f * second;
@@ -389,7 +375,6 @@ static int cal_echo_focus(const cal_echo_plan_t *plan, const uint8_t *phase_byte
   source_t point = {0};
   trims_t trim = {0};
   field_t frame;
-  uint8_t phase[CAL_CHANNELS], level[CAL_CHANNELS];
   float d_re[CAL_MICS], d_im[CAL_MICS];
   uint8_t i;
   for (i = 0u; i < CAL_CHANNELS; ++i) {
@@ -407,13 +392,12 @@ static int cal_echo_focus(const cal_echo_plan_t *plan, const uint8_t *phase_byte
   memset(&frame, 0, sizeof(frame));
   if (!render(&arena.solver.renderer, &point, 1, &frame))
     return -1;
-  memset(level, 0, sizeof(level));
   for (i = 0u; i < CAL_CHANNELS; ++i)
-    phase[i] = frame.ch[i].phase;
+    frame.ch[i].level = 0;
   for (i = 0u; i < CAL_ECHO_VERIFY_CHANNELS; ++i)
-    level[chans[i]] = CAL_ECHO_VERIFY_LEVEL;
-  if (differential(phase, level, CAL_ECHO_B_GATES, plan->start, CAL_ECHO_B_WIDTH, CAL_ECHO_B_WIDTH,
-                   plan->burst_us, CAL_ECHO_VERIFY_REPEATS, arena.solver.gates) != 0)
+    frame.ch[chans[i]].level = CAL_ECHO_VERIFY_LEVEL;
+  if (differential(&frame, plan->start, CAL_ECHO_B_WIDTH, CAL_ECHO_B_GATES, plan->quiet_ms,
+                   arena.solver.gates) != 0)
     return -2;
   cal_echo_reduce(plan, arena.solver.gates, d_re, d_im, NULL, NULL);
   *mag_out = umh_sqrtf(d_re[mic] * d_re[mic] + d_im[mic] * d_im[mic]);
@@ -435,7 +419,6 @@ static int cal_echo_run(const umh_device_profile_t *profile, us_cal_progress_cb_
   float c_mm_s, c_mm_us, v_mm = 0.0f, sd2, err_sum = 0.0f, echo_med;
   float mic_med[CAL_MICS];
   float ph[CAL_CHANNELS];
-  uint16_t mic_pairs[CAL_MICS] = {0u, 0u, 0u, 0u};
   uint16_t pairs = 0u, covered = 0u, n_sort;
   uint8_t i, m, it, good_mics = 0u, dead = 0u;
 
@@ -463,14 +446,18 @@ static int cal_echo_run(const umh_device_profile_t *profile, us_cal_progress_cb_
   /* ---- B: per-channel echo phasor ---------------------------------------- */
   for (i = 0u; i < CAL_CHANNELS; ++i) {
     float d_re[CAL_MICS], d_im[CAL_MICS], b_mag[CAL_MICS], e_mag[CAL_MICS];
-    if (cal_echo_single(i, CAL_ECHO_LEVEL, CAL_ECHO_B_GATES, plan.start, CAL_ECHO_B_WIDTH,
-                        CAL_ECHO_B_WIDTH, plan.burst_us, CAL_ECHO_REPEATS, arena.solver.gates) != 0)
+    if (cal_echo_single(i, plan.start, CAL_ECHO_B_WIDTH, CAL_ECHO_B_GATES, plan.quiet_ms,
+                        arena.solver.gates) != 0)
       return cal_echo_fail(result, progress, context, CAL_Q_MEASURE, -2);
     cal_echo_reduce(&plan, arena.solver.gates, d_re, d_im, b_mag, e_mag);
     for (m = 0u; m < CAL_MICS; ++m) {
       arena.solver.re[m][i] = d_re[m];
       arena.solver.im[m][i] = d_im[m];
-      cal_pair_mark(m, i, (b_mag[m] < CAL_ECHO_BASE_RATIO * e_mag[m]) ? 1u : 0u);
+      // A quiet microphone can pass a ratio test by chance. Never normalize
+      // its noise into a unit phasor with the same weight as a real echo.
+      float power = d_re[m] * d_re[m] + d_im[m] * d_im[m];
+      cal_pair_mark(m, i, b_mag[m] < CAL_ECHO_BASE_RATIO * e_mag[m] &&
+                          power >= CAL_ECHO_MIN_MAG * CAL_ECHO_MIN_MAG);
     }
     if ((i & 3u) == 0u)
       cal_report(progress, context, US_CAL_MEASURE,
@@ -502,32 +489,36 @@ static int cal_echo_run(const umh_device_profile_t *profile, us_cal_progress_cb_
 
   /* ---- C: cone pairs, de-rotated unit phasors --------------------------- */
   for (m = 0u; m < CAL_MICS; ++m) {
+    uint8_t mic_pairs = 0;
     float *cr = arena.solver.scratch.rotated.d_re[m];
     float *sr = arena.solver.scratch.rotated.d_im[m];
-    uint32_t ok_bits[3] = {0u, 0u, 0u};
     for (i = 0u; i < CAL_CHANNELS; ++i) {
       float h = cal_hdist_mm(m, i);
       cr[i] = cal_k_wave_mm * cal_echo_path_mm(h, v_mm);
-      if (h < CAL_ECHO_CONE_H_MM && cal_echo_dead[i] == 0u &&
-          cal_direct_path_mm(m, i) > CAL_ECHO_MIN_RD_MM && cal_pair_valid(m, i) != 0u)
-        ok_bits[i >> 5u] |= 1u << (i & 31u);
+      bool valid = h < CAL_ECHO_CONE_H_MM && !cal_echo_dead[i] && cal_pair_valid(m, i) &&
+                   cal_direct_path_mm(m, i) > CAL_ECHO_MIN_RD_MM;
+      cal_pair_mark(m, i, valid);
+      mic_pairs += valid;
     }
+    if (mic_pairs < CAL_ECHO_PASS_MIC_PAIRS) {
+      for (i = 0u; i < CAL_CHANNELS; ++i)
+        cal_pair_mark(m, i, 0u);
+      continue;
+    }
+    ++good_mics;
+    pairs += mic_pairs;
     if (umh_cordic_sincos_batch(cr, sr, cr, CAL_CHANNELS))
       return cal_echo_fail(result, progress, context, CAL_Q_FIT, -9);
     for (i = 0u; i < CAL_CHANNELS; ++i) {
+      if (!cal_pair_valid(m, i))
+        continue;
       float zr = arena.solver.re[m][i], zi = arena.solver.im[m][i];
       float c = cr[i], s = sr[i];
       float ur = zr * c + zi * s; /* z * exp(-j k r_e) */
       float ui = zi * c - zr * s;
-      uint8_t ok = (uint8_t)((ok_bits[i >> 5u] >> (i & 31u)) & 1u);
       cal_normalize_phasor(&ur, &ui);
       cr[i] = ur;
       sr[i] = ui;
-      cal_pair_mark(m, i, ok);
-      if (ok != 0u) {
-        ++mic_pairs[m];
-        ++pairs;
-      }
     }
   }
   for (i = 0u; i < CAL_CHANNELS; ++i) {
@@ -540,10 +531,7 @@ static int cal_echo_run(const umh_device_profile_t *profile, us_cal_progress_cb_
     arena.solver.a_re[i] = 1.0f;
     arena.solver.a_im[i] = 0.0f;
   }
-  for (m = 0u; m < CAL_MICS; ++m)
-    if (mic_pairs[m] >= CAL_ECHO_PASS_MIC_PAIRS)
-      ++good_mics;
-  if (covered == 0u || good_mics == 0u)
+  if (good_mics < CAL_ECHO_PASS_MICS)
     return cal_echo_fail(result, progress, context, CAL_Q_MICS, -5);
 
   /* u_mi = rho_m * a_i  (rho normalised, a = unnormalised phasor sum). */
@@ -605,7 +593,8 @@ static int cal_echo_run(const umh_device_profile_t *profile, us_cal_progress_cb_
     }
   }
   {
-    int32_t dof = (int32_t)pairs - (int32_t)covered - (int32_t)CAL_MICS;
+    // The global phase is shared by the channel and microphone fits.
+    int32_t dof = (int32_t)pairs - (int32_t)covered - good_mics + 1;
     if (dof < 1)
       dof = 1;
     sd2 = err_sum / (float)dof;
@@ -713,8 +702,6 @@ static int cal_echo_run(const umh_device_profile_t *profile, us_cal_progress_cb_
   /* ---- Quality gates ---------------------------------------------------- */
   if (covered < CAL_ECHO_PASS_COVERED)
     result->quality_flags |= CAL_Q_COUPLING;
-  if (good_mics < CAL_ECHO_PASS_MICS)
-    result->quality_flags |= CAL_Q_MICS;
   if (result->rms_after_deg > CAL_ECHO_PASS_SD_DEG)
     result->quality_flags |= CAL_Q_FIT;
   if (dead > CAL_ECHO_PASS_DEAD)
@@ -749,17 +736,16 @@ static int cal_echo_run(const umh_device_profile_t *profile, us_cal_progress_cb_
         if (cal_echo_focus(&plan, result->phase_byte, ch, m, &mag_c) != 0 ||
             cal_echo_focus(&plan, NULL, ch, m, &mag_0) != 0)
           return cal_echo_fail(result, progress, context, CAL_Q_MEASURE, -7);
-        if (mag_0 < 1.0e-3f)
-          mag_0 = 1.0e-3f;
-        if (mag_c < 1.0e-3f)
-          mag_c = 1.0e-3f;
-        sum_db += 20.0f * log10f(mag_c / mag_0);
+        // Two noise-floor samples are not a successful 0 dB verification.
+        if (fmaxf(mag_c, mag_0) < CAL_ECHO_MIN_MAG)
+          continue;
+        sum_db += 20.0f * log10f(fmaxf(mag_c, CAL_ECHO_MIN_MAG) / fmaxf(mag_0, CAL_ECHO_MIN_MAG));
         ++sets;
       }
       cal_report(progress, context, US_CAL_VERIFY, (uint8_t)(86u + 3u * (m + 1u)));
     }
     result->verify_gain_db = (sets != 0u) ? sum_db / (float)sets : 0.0f;
-    if (sets == 0u || result->verify_gain_db < CAL_ECHO_VERIFY_MIN_DB)
+    if (sets < good_mics * CAL_ECHO_VERIFY_SETS / 2 || result->verify_gain_db < CAL_ECHO_VERIFY_MIN_DB)
       return cal_echo_fail(result, progress, context, CAL_Q_VERIFY, -8);
   }
 

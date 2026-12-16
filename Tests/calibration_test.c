@@ -9,7 +9,9 @@
 
 arena_t arena;
 static unsigned commits, errors, probes;
-static bool silent, abort_job;
+static bool silent, abort_job, drop_focus;
+static unsigned weak_mics;
+static float height = 120.f;
 void fault(uint32_t f) { errors |= f; }
 bool cancelled(void) { return abort_job; }
 bool profile_commit(profile_t *p, const trims_t *t)
@@ -51,7 +53,7 @@ uint32_t polar_read(uint8_t *phase)
   *phase = lround(atan2(y_in, x_in) * 256 / UMH_TWO_PI);
   return lround(hypot(x_in, y_in) * 32);
 }
-// A parallel reflector 120 mm above the transducer faces. Microphone phasors
+// A parallel reflector above the transducer faces. Microphone phasors
 // differ, odd/even emitters have opposite errors, channel 7 has no response.
 int measure(const field_t *f, const sense_t *s, uint32_t burst)
 {
@@ -60,7 +62,13 @@ int measure(const field_t *f, const sense_t *s, uint32_t burst)
   assert(s->flags == 0 && s->count <= 64 && burst >= 25 * (s->start + s->count * s->width));
   probes++;
   memset(iq, 0, sizeof arena.solver.capture.iq);
-  if (silent)
+  unsigned active = 0;
+  for (unsigned i = 0; i < CHANNELS; i++) {
+    assert(f->ch[i].level <= 16);
+    active += f->ch[i].level != 0;
+  }
+  assert(active == 1 || active == 3);
+  if (silent || (drop_focus && active == 3))
     return 0;
   for (unsigned m = 0; m < 4; m++)
     for (unsigned ch = 0; ch < CHANNELS; ch++) {
@@ -68,13 +76,18 @@ int measure(const field_t *f, const sense_t *s, uint32_t burst)
         continue;
       position_t p = device.coordinates[ch];
       float dx = .001f * p.x_um - mx[m], dy = .001f * p.y_um - my[m];
-      float d = sqrtf(dx * dx + dy * dy + 247.f * 247.f);
+      float z = 2 * height + 7.f;
+      float d = sqrtf(dx * dx + dy * dy + z * z);
       float angle = UMH_TWO_PI * (d / 8.575f + f->ch[ch].phase / 256.f) + m * .35f +
                     ((ch & 1) ? .45f : -.45f);
+      if (weak_mics & (1u << m))
+        angle += ch * 2.f;
       float onset = d / .343f + 95.f;
       for (unsigned g = 0; g < s->count; g++) {
         float t = 25.f * (s->start + g * s->step);
         float a = f->ch[ch].level * 2.f * fminf(1.f, fmaxf(0.f, .5f + (t - onset) / 35.f));
+        if (weak_mics & (1u << m))
+          a /= 24.f;
         iq[8 * g + m] += lroundf(a * cosf(angle));
         iq[8 * g + m + 4] += lroundf(a * sinf(angle));
       }
@@ -124,7 +137,7 @@ int main(void)
   us_calibration_run(&p, &c);
   printf("Synthetic mirror: %.2f mm, %.2f deg, %.2f dB, %u probes, flags=%u\n", c.distance_mm,
          c.rms_deg, c.gain_db, probes, c.quality);
-  assert(c.state == US_CAL_OK && commits == 1 && !errors && probes == 1648);
+  assert(c.state == US_CAL_OK && commits == 1 && !errors && probes == 976);
   assert(fabsf(c.distance_mm - 120) < 2 && c.rms_deg < 5 && c.gain_db > 0);
   assert(c.dead == 1 && c.bad[0] == 128 && !p.trim.ch[7].enabled);
   for (unsigned i = 0; i < CHANNELS; i++)
@@ -132,16 +145,44 @@ int main(void)
       assert(p.trim.ch[i].enabled && c.amplitude[i] > 100);
       assert(abs((int8_t)p.trim.ch[i].phase - ((i & 1) ? -18 : 18)) < 6);
     }
+  // Check a noisy receiver, not just exact silence: its base/echo ratio
+  // looks excellent but it must contribute neither phase nor verification.
+  height = 95.f;
+  weak_mics = 2;
+  probes = 0;
+  c = (cal_status_t){0};
+  us_calibration_run(&p, &c);
+  assert(c.state == US_CAL_OK && commits == 2 && !errors && probes == 912);
+  assert(fabsf(c.distance_mm - height) < 2 && c.rms_deg < 5 && c.gain_db > 0);
+  weak_mics = 0;
+  for (height = 45.f; height < 250.f; height += 200.f) {
+    c = (cal_status_t){0};
+    us_calibration_run(&p, &c);
+    assert(c.state == US_CAL_OK && fabsf(c.distance_mm - height) < 2 && c.rms_deg < 5);
+  }
+  assert(commits == 4 && !errors);
+  height = 95.f;
+  weak_mics = 3;
+  c = (cal_status_t){0};
+  us_calibration_run(&p, &c);
+  assert(c.state == US_CAL_FAIL && (c.quality & CAL_Q_MICS) && commits == 4);
+  weak_mics = 0;
+  probes = 0;
+  drop_focus = true;
+  c = (cal_status_t){0};
+  us_calibration_run(&p, &c);
+  assert(c.state == US_CAL_FAIL && (c.quality & CAL_Q_VERIFY) && commits == 4);
+  drop_focus = false;
   silent = true;
   c = (cal_status_t){0};
   us_calibration_run(&p, &c);
-  assert(c.state == US_CAL_FAIL && (c.quality & CAL_Q_GEOM) && commits == 1 &&
+  assert(c.state == US_CAL_FAIL && (c.quality & CAL_Q_GEOM) && commits == 4 &&
          (errors & FAULT_CAL));
   silent = false;
   abort_job = true;
   c = (cal_status_t){0};
   us_calibration_run(&p, &c);
-  assert(c.state == US_CAL_FAIL && commits == 1);
-  puts("PASS mirror fit, focus, bad channel, weak echo and cancellation");
+  assert(c.state == US_CAL_FAIL && commits == 4);
+  puts("PASS mirror fit, focus, bad channel, weak receivers, missing focus, weak echo and cancellation");
   return 0;
 }
