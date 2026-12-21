@@ -26,6 +26,18 @@ Pop-Location
 
 工程 `UMH_8.ldf` 使用 LSE。脚本核对布线后的 STA、8 块 EBR 和三个保留引脚，再导出 `FPGA/impl/UMH_8_impl.bit` 与 `.jed`。`.mrp`、`.pad`、`.twr` 用于资源、管脚和时序验收。板上编程前先断开换能器驱动电源。FPGA 与 MCU 配套更新后先在低电平下核对波形。
 
+## 一键烧录（Windows）
+
+**先断开换能器驱动电源，保持数字板供电。** 在仓库根目录用 Python 3.10+ 运行以下任一命令。MCU 使用 ST-Link V2 和 OpenOCD，FPGA 使用 Lattice USB 下载器（EzUSB-0）和 Diamond 3.13。若工具不在默认安装位置，将 `openocd.exe`、`pnmainc.exe`、`pgrcmd.exe` 所在目录加入 PATH。
+
+```powershell
+python .\flash.py both   # 先 FPGA，再 MCU
+python .\flash.py mcu    # 只烧 MCU
+python .\flash.py fpga   # 只烧 FPGA
+```
+
+脚本从当前工作树重新构建所选固件，不使用旧产物。加 `--build-only` 只构建，不连接设备。`both` 等两边构建通过后，依次执行 FPGA 擦写、校验、刷新和 MCU 写入、校验、复位。失败即停止，不回滚已写入的固件。单烧前请确认两端协议兼容。
+
 ## 执行路径
 
 | 静态任务 | 栈 | 职责 |
