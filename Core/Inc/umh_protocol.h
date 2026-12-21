@@ -109,7 +109,7 @@ typedef struct {
 typedef struct {
   uint8_t state, progress, quality, dead;
   float distance_mm, rms_deg, gain_db;
-  uint8_t amplitude[CHANNELS], bad[11], reserved;
+  uint8_t amplitude[CHANNELS], bad[11], receivers; /* bit 7: evaluated; bits 0..3: qualified RX */
 } cal_status_t;
 WIRE_SIZE(header_t, 12);
 WIRE_SIZE(direct_t, 8);

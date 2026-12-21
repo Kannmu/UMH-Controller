@@ -21,7 +21,7 @@ typedef enum {
 
 typedef struct {
   uint8_t phase_byte[CHANNELS], amplitude[CHANNELS];
-  uint8_t quality_flags, dead_count;
+  uint8_t quality_flags, dead_count, receivers;
   float table_mm, rms_after_deg, verify_gain_db;
 } umh_calibration_result_t;
 typedef void (*us_cal_progress_cb_t)(uint8_t, uint8_t, void *);

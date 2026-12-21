@@ -105,7 +105,9 @@ static __attribute__((always_inline)) inline void cal_normalize_phasor(float *re
 #define CAL_ECHO_ITERS 30u
 #define CAL_ECHO_PASS_COVERED 70u
 #define CAL_ECHO_PASS_MIC_PAIRS 10u
-#define CAL_ECHO_PASS_MICS 3u
+#define CAL_DUAL_MIN_MAG (3.f * CAL_ECHO_MIN_MAG)
+#define CAL_DUAL_MIN_SHARED 24u
+#define CAL_DUAL_MAX_SD_DEG 20.f
 #define CAL_ECHO_PASS_SD_DEG 35.0f
 #define CAL_ECHO_PASS_DEAD 8u
 #define CAL_ECHO_VERIFY_LEVEL 8u
@@ -404,11 +406,11 @@ static int cal_echo_focus(const cal_echo_plan_t *plan, const uint8_t *phase_byte
   return 0;
 }
 
-static int cal_echo_fail(umh_calibration_result_t *result, us_cal_progress_cb_t progress,
-                         void *context, uint8_t flags, int rc)
+// Publish the terminal state only after the quality, receiver mask and
+// measurements have been copied into CAL_STATUS by us_calibration_run.
+static int cal_echo_fail(umh_calibration_result_t *result, uint8_t flags, int rc)
 {
   result->quality_flags |= flags;
-  cal_report(progress, context, US_CAL_FAIL, 100u);
   return rc;
 }
 
@@ -435,20 +437,20 @@ static int cal_echo_run(const umh_device_profile_t *profile, us_cal_progress_cb_
   {
     int rc = cal_echo_table(c_mm_us, &v_mm, progress, context);
     if (rc == -1)
-      return cal_echo_fail(result, progress, context, CAL_Q_MEASURE, -2);
+      return cal_echo_fail(result, CAL_Q_MEASURE, -2);
     result->table_mm = v_mm;
     if (rc != 0 || v_mm < CAL_ECHO_V_MIN_MM || v_mm > CAL_ECHO_V_MAX_MM)
-      return cal_echo_fail(result, progress, context, CAL_Q_GEOM, -3);
+      return cal_echo_fail(result, CAL_Q_GEOM, -3);
   }
   if (cal_echo_make_plan(v_mm, c_mm_us, &plan) != 0)
-    return cal_echo_fail(result, progress, context, CAL_Q_GEOM, -3);
+    return cal_echo_fail(result, CAL_Q_GEOM, -3);
 
   /* ---- B: per-channel echo phasor ---------------------------------------- */
   for (i = 0u; i < CAL_CHANNELS; ++i) {
     float d_re[CAL_MICS], d_im[CAL_MICS], b_mag[CAL_MICS], e_mag[CAL_MICS];
     if (cal_echo_single(i, plan.start, CAL_ECHO_B_WIDTH, CAL_ECHO_B_GATES, plan.quiet_ms,
                         arena.solver.gates) != 0)
-      return cal_echo_fail(result, progress, context, CAL_Q_MEASURE, -2);
+      return cal_echo_fail(result, CAL_Q_MEASURE, -2);
     cal_echo_reduce(&plan, arena.solver.gates, d_re, d_im, b_mag, e_mag);
     for (m = 0u; m < CAL_MICS; ++m) {
       arena.solver.re[m][i] = d_re[m];
@@ -479,7 +481,7 @@ static int cal_echo_run(const umh_device_profile_t *profile, us_cal_progress_cb_
   }
   echo_med = cal_sort_median(arena.solver.sort, CAL_CHANNELS);
   if (echo_med < CAL_ECHO_MIN_MAG)
-    return cal_echo_fail(result, progress, context, CAL_Q_COUPLING, -4);
+    return cal_echo_fail(result, CAL_Q_COUPLING, -4);
   for (i = 0u; i < CAL_CHANNELS; ++i) {
     cal_echo_dead[i] = (ph[i] < CAL_ECHO_DEAD_FRACTION * echo_med) ? 1u : 0u;
     if (cal_echo_dead[i] != 0u)
@@ -487,16 +489,13 @@ static int cal_echo_run(const umh_device_profile_t *profile, us_cal_progress_cb_
   }
   result->dead_count = dead;
 
-  /* ---- C: cone pairs, de-rotated unit phasors --------------------------- */
+  /* ---- C: qualify receivers before normalising any phasors. */
+  result->receivers = 0x80u;
   for (m = 0u; m < CAL_MICS; ++m) {
     uint8_t mic_pairs = 0;
-    float *cr = arena.solver.scratch.rotated.d_re[m];
-    float *sr = arena.solver.scratch.rotated.d_im[m];
     for (i = 0u; i < CAL_CHANNELS; ++i) {
-      float h = cal_hdist_mm(m, i);
-      cr[i] = cal_k_wave_mm * cal_echo_path_mm(h, v_mm);
-      bool valid = h < CAL_ECHO_CONE_H_MM && !cal_echo_dead[i] && cal_pair_valid(m, i) &&
-                   cal_direct_path_mm(m, i) > CAL_ECHO_MIN_RD_MM;
+      bool valid = cal_hdist_mm(m, i) < CAL_ECHO_CONE_H_MM && !cal_echo_dead[i] &&
+                   cal_pair_valid(m, i) && cal_direct_path_mm(m, i) > CAL_ECHO_MIN_RD_MM;
       cal_pair_mark(m, i, valid);
       mic_pairs += valid;
     }
@@ -506,13 +505,32 @@ static int cal_echo_run(const umh_device_profile_t *profile, us_cal_progress_cb_
       continue;
     }
     ++good_mics;
-    pairs += mic_pairs;
+    result->receivers |= 1u << m;
+  }
+  if (good_mics < 2u)
+    return cal_echo_fail(result, CAL_Q_MICS, -5);
+
+  // With two receivers only the shared emitters constrain relative phase.
+  // Reject marginal pairs; a large union alone cannot validate the fit.
+  bool dual = good_mics == 2u;
+  for (m = 0u; m < CAL_MICS; ++m) {
+    if (!(result->receivers & (1u << m)))
+      continue;
+    float *cr = arena.solver.scratch.rotated.d_re[m];
+    float *sr = arena.solver.scratch.rotated.d_im[m];
+    for (i = 0u; i < CAL_CHANNELS; ++i)
+      cr[i] = cal_k_wave_mm * cal_echo_path_mm(cal_hdist_mm(m, i), v_mm);
     if (umh_cordic_sincos_batch(cr, sr, cr, CAL_CHANNELS))
-      return cal_echo_fail(result, progress, context, CAL_Q_FIT, -9);
+      return cal_echo_fail(result, CAL_Q_FIT, -9);
     for (i = 0u; i < CAL_CHANNELS; ++i) {
       if (!cal_pair_valid(m, i))
         continue;
       float zr = arena.solver.re[m][i], zi = arena.solver.im[m][i];
+      if (dual && zr * zr + zi * zi < CAL_DUAL_MIN_MAG * CAL_DUAL_MIN_MAG) {
+        cal_pair_mark(m, i, false);
+        continue;
+      }
+      ++pairs;
       float c = cr[i], s = sr[i];
       float ur = zr * c + zi * s; /* z * exp(-j k r_e) */
       float ui = zi * c - zr * s;
@@ -531,8 +549,8 @@ static int cal_echo_run(const umh_device_profile_t *profile, us_cal_progress_cb_
     arena.solver.a_re[i] = 1.0f;
     arena.solver.a_im[i] = 0.0f;
   }
-  if (good_mics < CAL_ECHO_PASS_MICS)
-    return cal_echo_fail(result, progress, context, CAL_Q_MICS, -5);
+  if (dual && (covered + dead != CAL_CHANNELS || pairs < covered + CAL_DUAL_MIN_SHARED))
+    return cal_echo_fail(result, CAL_Q_COUPLING, -4);
 
   /* u_mi = rho_m * a_i  (rho normalised, a = unnormalised phasor sum). */
   for (it = 0u; it < CAL_ECHO_ITERS; ++it) {
@@ -567,7 +585,7 @@ static int cal_echo_run(const umh_device_profile_t *profile, us_cal_progress_cb_
     }
   }
   if (umh_cordic_phase_batch(arena.solver.a_re, arena.solver.a_im, ph, CAL_CHANNELS) != 0) {
-    return cal_echo_fail(result, progress, context, CAL_Q_FIT, -9);
+    return cal_echo_fail(result, CAL_Q_FIT, -9);
   }
   for (i = 0u; i < CAL_CHANNELS; ++i) {
     if (cal_echo_n[i] == 0u)
@@ -588,7 +606,7 @@ static int cal_echo_run(const umh_device_profile_t *profile, us_cal_progress_cb_
       wr = vr * ar + vi * ai;
       wi = vi * ar - vr * ai;
       if (umh_cordic_phase_batch(&wr, &wi, &e, 1))
-        return cal_echo_fail(result, progress, context, CAL_Q_FIT, -9);
+        return cal_echo_fail(result, CAL_Q_FIT, -9);
       err_sum += e * e;
     }
   }
@@ -702,12 +720,12 @@ static int cal_echo_run(const umh_device_profile_t *profile, us_cal_progress_cb_
   /* ---- Quality gates ---------------------------------------------------- */
   if (covered < CAL_ECHO_PASS_COVERED)
     result->quality_flags |= CAL_Q_COUPLING;
-  if (result->rms_after_deg > CAL_ECHO_PASS_SD_DEG)
+  if (result->rms_after_deg > (dual ? CAL_DUAL_MAX_SD_DEG : CAL_ECHO_PASS_SD_DEG))
     result->quality_flags |= CAL_Q_FIT;
   if (dead > CAL_ECHO_PASS_DEAD)
     result->quality_flags |= CAL_Q_LEVEL;
   if (result->quality_flags != 0u)
-    return cal_echo_fail(result, progress, context, 0u, -6);
+    return cal_echo_fail(result, 0u, -6);
 
   /* ---- E: real focus test, candidate vs zero correction ----------------- */
   cal_report(progress, context, US_CAL_VERIFY, 86u);
@@ -722,6 +740,8 @@ static int cal_echo_run(const umh_device_profile_t *profile, us_cal_progress_cb_
           pool[np++] = i;
       if (np < CAL_ECHO_VERIFY_CHANNELS)
         continue;
+      float mic_db = 0.f;
+      uint8_t mic_sets = 0u;
       for (s = 0u; s < CAL_ECHO_VERIFY_SETS; ++s) {
         uint8_t ch[CAL_ECHO_VERIFY_CHANNELS], k = 0u, j;
         float mag_c, mag_0;
@@ -735,18 +755,24 @@ static int cal_echo_run(const umh_device_profile_t *profile, us_cal_progress_cb_
         }
         if (cal_echo_focus(&plan, result->phase_byte, ch, m, &mag_c) != 0 ||
             cal_echo_focus(&plan, NULL, ch, m, &mag_0) != 0)
-          return cal_echo_fail(result, progress, context, CAL_Q_MEASURE, -7);
+          return cal_echo_fail(result, CAL_Q_MEASURE, -7);
         // Two noise-floor samples are not a successful 0 dB verification.
         if (fmaxf(mag_c, mag_0) < CAL_ECHO_MIN_MAG)
           continue;
-        sum_db += 20.0f * log10f(fmaxf(mag_c, CAL_ECHO_MIN_MAG) / fmaxf(mag_0, CAL_ECHO_MIN_MAG));
-        ++sets;
+        mic_db += 20.f * log10f(fmaxf(mag_c, CAL_ECHO_MIN_MAG) / fmaxf(mag_0, CAL_ECHO_MIN_MAG));
+        ++mic_sets;
       }
+      // Neither receiver may hide a missing or degraded focus on the other.
+      if (dual && (mic_sets < CAL_ECHO_VERIFY_SETS - 1u || mic_db <= 0.f))
+        result->quality_flags |= CAL_Q_VERIFY;
+      sum_db += mic_db;
+      sets += mic_sets;
       cal_report(progress, context, US_CAL_VERIFY, (uint8_t)(86u + 3u * (m + 1u)));
     }
     result->verify_gain_db = (sets != 0u) ? sum_db / (float)sets : 0.0f;
-    if (sets < good_mics * CAL_ECHO_VERIFY_SETS / 2 || result->verify_gain_db < CAL_ECHO_VERIFY_MIN_DB)
-      return cal_echo_fail(result, progress, context, CAL_Q_VERIFY, -8);
+    if (result->quality_flags || sets < good_mics * CAL_ECHO_VERIFY_SETS / 2 ||
+        result->verify_gain_db < CAL_ECHO_VERIFY_MIN_DB)
+      return cal_echo_fail(result, CAL_Q_VERIFY, -8);
   }
 
   return 0;
@@ -764,6 +790,7 @@ void us_calibration_run(profile_t *p, cal_status_t *status)
   int rc = cal_echo_run(&device, report, status, &result);
   trims_t t = p->trim;
   status->quality = result.quality_flags;
+  status->receivers = result.receivers;
   status->dead = result.dead_count;
   status->distance_mm = result.table_mm;
   status->rms_deg = result.rms_after_deg;
@@ -776,13 +803,13 @@ void us_calibration_run(profile_t *p, cal_status_t *status)
     t.ch[i].phase = result.phase_byte[i];
     t.ch[i].enabled = !bad;
   }
-  if (rc || cancelled()) {
+  uint8_t state = US_CAL_FAIL;
+  if (rc || cancelled())
     fault(FAULT_CAL);
-    status->state = US_CAL_FAIL;
-  } else if (!profile_commit(p, &t)) {
+  else if (!profile_commit(p, &t))
     fault(FAULT_NV);
-    status->state = US_CAL_FAIL;
-  } else
-    status->state = US_CAL_OK;
+  else
+    state = US_CAL_OK;
   status->progress = 100;
+  status->state = state;
 }

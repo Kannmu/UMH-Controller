@@ -10,7 +10,8 @@
 arena_t arena;
 static unsigned commits, errors, probes;
 static bool silent, abort_job, drop_focus;
-static unsigned weak_mics;
+static unsigned weak_mics, focus_loss;
+static bool noisy_side, sparse_side, faint_side;
 static float height = 120.f;
 void fault(uint32_t f) { errors |= f; }
 bool cancelled(void) { return abort_job; }
@@ -74,6 +75,8 @@ int measure(const field_t *f, const sense_t *s, uint32_t burst)
     for (unsigned ch = 0; ch < CHANNELS; ch++) {
       if (!f->ch[ch].level || ch == 7)
         continue;
+      if (active == 3 && (focus_loss & (1u << m)))
+        continue;
       position_t p = device.coordinates[ch];
       float dx = .001f * p.x_um - mx[m], dy = .001f * p.y_um - my[m];
       float z = 2 * height + 7.f;
@@ -82,12 +85,18 @@ int measure(const field_t *f, const sense_t *s, uint32_t burst)
                     ((ch & 1) ? .45f : -.45f);
       if (weak_mics & (1u << m))
         angle += ch * 2.f;
+      if (m == 3 && noisy_side)
+        angle += ch * 2.f;
+      if (m == 3 && sparse_side && hypotf(.001f * p.x_um, .001f * p.y_um) > 21.f)
+        continue;
       float onset = d / .343f + 95.f;
       for (unsigned g = 0; g < s->count; g++) {
         float t = 25.f * (s->start + g * s->step);
         float a = f->ch[ch].level * 2.f * fminf(1.f, fmaxf(0.f, .5f + (t - onset) / 35.f));
         if (weak_mics & (1u << m))
           a /= 24.f;
+        if (m == 3 && faint_side)
+          a /= 5.f;
         iq[8 * g + m] += lroundf(a * cosf(angle));
         iq[8 * g + m + 4] += lroundf(a * sinf(angle));
       }
@@ -162,10 +171,32 @@ int main(void)
   }
   assert(commits == 4 && !errors);
   height = 95.f;
-  weak_mics = 3;
+  weak_mics = 7;
   c = (cal_status_t){0};
   us_calibration_run(&p, &c);
   assert(c.state == US_CAL_FAIL && (c.quality & CAL_Q_MICS) && commits == 4);
+  assert(c.receivers == 0x88);
+  weak_mics = 3;
+  sparse_side = true; // covers the central blind spot but too few shared emitters
+  c = (cal_status_t){0};
+  us_calibration_run(&p, &c);
+  assert(c.receivers == 0x8c && c.quality == CAL_Q_COUPLING && commits == 4);
+  sparse_side = false;
+  faint_side = true;
+  c = (cal_status_t){0};
+  us_calibration_run(&p, &c);
+  assert(c.receivers == 0x8c && c.quality == CAL_Q_COUPLING && commits == 4);
+  faint_side = false;
+  noisy_side = true;
+  c = (cal_status_t){0};
+  us_calibration_run(&p, &c);
+  assert(c.quality == CAL_Q_FIT && commits == 4);
+  noisy_side = false;
+  focus_loss = 8;
+  c = (cal_status_t){0};
+  us_calibration_run(&p, &c);
+  assert(c.quality == CAL_Q_VERIFY && commits == 4);
+  focus_loss = 0;
   weak_mics = 0;
   probes = 0;
   drop_focus = true;
@@ -183,6 +214,17 @@ int main(void)
   c = (cal_status_t){0};
   us_calibration_run(&p, &c);
   assert(c.state == US_CAL_FAIL && commits == 4);
+  abort_job = false;
+  weak_mics = 3;
+  probes = errors = 0;
+  c = (cal_status_t){0};
+  us_calibration_run(&p, &c);
+  assert(c.state == US_CAL_OK && c.receivers == 0x8c && commits == 5 && !errors && probes == 848);
+  assert(c.dead == 1 && c.rms_deg < 5 && c.gain_db > 0);
+  for (unsigned i = 0; i < CHANNELS; ++i)
+    if (i != 7)
+      assert(abs((int8_t)p.trim.ch[i].phase - ((i & 1) ? -18 : 18)) < 6);
+  puts("PASS dual RX coverage, signal floor, shared phase, independent focus and commit");
   puts("PASS mirror fit, focus, bad channel, weak receivers, missing focus, weak echo and cancellation");
   return 0;
 }
