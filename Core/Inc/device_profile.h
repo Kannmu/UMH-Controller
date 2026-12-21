@@ -3,6 +3,10 @@
 #include <stddef.h>
 #include <stdbool.h>
 #define ARENA_BYTES (64u * 1024u)
+#define NOMINAL_HZ 40000u
+#define MIN_HZ 36000u
+#define MAX_HZ 44000u
+extern uint32_t carrier_hz;
 #define CHANNELS 84u
 #define SOURCES 8u
 #define CCM __attribute__((section(".ccmram"), aligned(8)))

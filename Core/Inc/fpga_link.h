@@ -11,7 +11,8 @@ enum {
   MIC_CTRL,
   READ_MIC,
   SET_RAMP,
-  FIRE
+  FIRE,
+  SET_CARRIER
 };
 enum {
   CREDIT = 1,

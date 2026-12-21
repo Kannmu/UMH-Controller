@@ -24,6 +24,8 @@ module umh_fpga_top (
     assign spi_mic_miso = 1'b0;
     wire [31:0] ticks, origin;
     wire active, prepared, idle;
+    wire [1:0] quadrant;
+    wire tunable = !active && idle && !running && !prepared;
     wire [7:0] op, flags, data, address, ready;
     wire [47:0] args;
     wire [23:0] grb;
@@ -35,12 +37,13 @@ module umh_fpga_top (
     fpga_pll_clk clocks(fpga_clk_8m,commit,pll_clk,locked,ticks,timeout);
     fpga_spi_slave link(pll_clk,fpga_cs_n,spi1_sck,spi1_mosi,spi1_miso,
         ticks,origin,prepared,reserved_inputs,status,ready,fill,mic_word,density,op,flags,data,args,address,staging,push,
-        commit,seek,advance,grb,timeout);
+        commit,seek,advance,grb,timeout,tunable);
     // Register command fanout before it reaches FIFO pointers and the builder.
-    reg fade = 0, full = 0, guard = 0, fire = 0, realign = 0;
+    reg tune = 0, fade = 0, full = 0, guard = 0, fire = 0, realign = 0;
     reg stop = 0, load = 0, set_mod = 0, configure = 0, read_done = 0;
     always @(posedge pll_clk) begin
         stop <= timeout || (commit && op == 4 && !flags[0]);
+        tune <= commit && op == 11;
         fade <= commit && op == 4 && flags[0];
         full <= op == 1;
         load <= commit && (op == 2 || op == 1);
@@ -51,10 +54,10 @@ module umh_fpga_top (
         configure <= commit && op == 7;
         read_done <= commit && op == 8;
     end
-    fpga_tx_synth tx(pll_clk,stop,fade,load,full,set_mod,guard,fire,realign,
+    fpga_tx_synth tx(pll_clk,stop,fade,load,full,set_mod,guard,fire,realign,tune,args[15:0],quadrant,
         staging,push,address,data,flags,args[7:0],prepared,idle,credit,running,modulating,
         fill,underrun,period_start,swap_now,us_tx);
-    fpga_mic_fe mic(pll_clk,mic_data_0,mic_data_1,ticks,period_start,swap_now,
+    fpga_mic_fe mic(pll_clk,mic_data_0,mic_data_1,ticks,period_start,swap_now,quadrant,
         configure,fire,timeout,seek,advance,read_done,
         flags,args,origin,active,mic_clk,awake,overflow,done,ready,density,mic_word);
     fpga_ws2812 leds(pll_clk,grb,rgb_data);

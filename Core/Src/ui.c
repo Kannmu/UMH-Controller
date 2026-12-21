@@ -48,6 +48,7 @@ static void draw(void)
     number(2, "GEN", s.generation);
     number(3, "STATE", s.cal_state);
     number(4, "PERCENT", s.progress);
+    number(5, "CARRIER HZ", carrier_hz);
     label(7, "HOLD K2  START");
   } else {
     label(0, "UMH 84   SYSTEM");

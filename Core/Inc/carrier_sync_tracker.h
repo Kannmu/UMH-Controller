@@ -15,7 +15,7 @@
 
 typedef struct {
   uint32_t last_us;
-  uint32_t phase_numerator;
+  uint32_t phase_numerator, phase_per_tick;
   int32_t drift_ticks_q16;
   int32_t phase_rate_per_us;
   uint32_t losses;

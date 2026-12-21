@@ -1,6 +1,7 @@
 `timescale 1ns/1ps
 module fpga_mic_fe(input wire clk, d0, d1, input wire [31:0] ticks,
-    input wire period_start, swap_now, configure, fire, timeout, seek, advance, read_done,
+    input wire period_start, swap_now, input wire [1:0] quadrant,
+    input wire configure, fire, timeout, seek, advance, read_done,
     input wire [7:0] flags, input wire [47:0] args,
     output reg [31:0] origin, output reg active, output wire mic_clk, output reg awake, overflow, done,
     output wire [7:0] ready, output reg density, output reg [15:0] word_out);
@@ -22,7 +23,11 @@ module fpga_mic_fe(input wire clk, d0, d1, input wire [31:0] ticks,
     // across the four I and four Q words (8 out of 16 clocks per sample).
     reg [3:0] pdm;
     reg [1:0] first;
-    reg [6:0] n = 0;
+    // A gate contains an integer number of DDS turns, not a fixed number
+    // of PDM bits. Hold one sample until we know if it closes a turn.
+    reg [3:0] sampled;
+    reg [1:0] reference;
+    reg sample_i, sample_q, have_sample = 0, boundary = 0, head = 1;
     reg [6:0] width, periods, remaining;
     reg [15:0] gap, delay;
     reg stream = 0, armed = 0, waiting = 0, external_gate = 0;
@@ -52,19 +57,25 @@ module fpga_mic_fe(input wire clk, d0, d1, input wire [31:0] ticks,
         else if (advance) read_addr <= read_addr + 1'b1;
         if (read_done && stream && args[7:0] <= ready) rd <= rd + args[7:0];
         if (sub == 4) first <= {d1,d0};
+        if (sub == 0) reference <= quadrant;
+        if (active && period_start) boundary <= 1;
         if (awake && sub == 12 && active) begin
-            pdm <= {d1,first[1],d0,first[0]};
-            lo_i <= n < 25 || n >= 75;
-            lo_q <= n < 50;
-            if (!delay) begin
+            sampled <= {d1,first[1],d0,first[0]};
+            sample_i <= ~^reference;
+            sample_q <= !reference[1];
+            pdm <= sampled;
+            lo_i <= sample_i;
+            lo_q <= sample_q;
+            have_sample <= 1;
+            boundary <= period_start;
+            if (have_sample) head <= boundary;
+            if (have_sample && !delay) begin
                 lane <= 0;
-                clear_acc <= n == 0 && periods == width;
-                publish <= n == 99 && periods == 1;
+                clear_acc <= head && periods == width;
+                publish <= boundary && periods == 1;
                 store <= !full;
             end
-            if (n != 99) n <= n + 1'b1;
-            else begin
-                n <= 0;
+            if (boundary) begin
                 if (delay != 0) delay <= delay - 1'b1;
                 else if (periods != 1) periods <= periods - 1'b1;
                 else begin
@@ -96,7 +107,7 @@ module fpga_mic_fe(input wire clk, d0, d1, input wire [31:0] ticks,
             waiting <= flags[3]; external_gate <= flags[3]; origin <= 0;
             delay <= flags[1] ? 16'd0 : args[15:0]; gap <= args[31:16];
             width <= args[38:32]; periods <= args[38:32]; remaining <= args[46:40];
-            n <= 0; wr <= 0; rd <= 0; lane <= 8; overflow <= 0; done <= 0;
+            have_sample <= 0; boundary <= 0; head <= 1; wr <= 0; rd <= 0; lane <= 8; overflow <= 0; done <= 0;
         end
     end
     initial begin active = 0; origin = 0; density = 0; awake = 0; overflow = 0; done = 0; end

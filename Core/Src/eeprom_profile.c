@@ -3,7 +3,8 @@
 #include "at24c16.h"
 #include <string.h>
 
-#define MAGIC 0x38484D55u
+#define LEGACY_MAGIC 0x38484D55u
+#define MAGIC 0x52484D55u
 #define COMMITTED 0xA55A38C3u
 #define HALF 1024u
 typedef struct {
@@ -11,7 +12,7 @@ typedef struct {
   profile_t p;
   uint32_t crc, commit;
 } record_t;
-WIRE_SIZE(record_t, 272);
+WIRE_SIZE(record_t, 276);
 _Static_assert(sizeof(record_t) <= HALF, "AT24C16 copy");
 
 void defaults(profile_t *p)
@@ -23,7 +24,8 @@ void defaults(profile_t *p)
 
 static bool valid(const record_t *r)
 {
-  return r->magic == MAGIC && r->commit == COMMITTED && r->p.generation &&
+  return (!r->p.hz || (r->p.hz >= MIN_HZ && r->p.hz <= MAX_HZ)) &&
+         r->magic == MAGIC && r->commit == COMMITTED && r->p.generation &&
          r->crc == profile_crc(r, offsetof(record_t, crc));
 }
 
@@ -35,7 +37,14 @@ static bool scan(record_t *best, unsigned *target)
   for (unsigned a = 0; a < 2 * HALF; a += HALF) {
     if (!at24_transfer(a, &r, sizeof r, false))
       return false;
-    if (valid(&r) && r.p.generation > best->p.generation) {
+    // Original 272 B v8 records end with CRC + marker where hz + crc
+    // now live. Validate in place; do not touch EEPROM until a real commit.
+    if (r.magic == LEGACY_MAGIC && r.crc == COMMITTED && r.p.generation &&
+        r.p.hz == profile_crc(&r, offsetof(record_t, p.hz)))
+      r.p.hz = 0;
+    else if (!valid(&r))
+      continue;
+    if (r.p.generation > best->p.generation) {
       *best = r;
       *target = HALF - a;
     }
@@ -64,10 +73,12 @@ bool profile_commit(profile_t *p, const trims_t *trim)
   if (!i2c_acquire(40))
     return false;
   bool ok = scan(&r, &a);
-  if (ok && r.p.generation < UINT32_MAX) {
+  if (ok && p->generation == r.p.generation && r.p.generation < UINT32_MAX &&
+      (!p->hz || (p->hz >= MIN_HZ && p->hz <= MAX_HZ))) {
     r.magic = MAGIC;
     r.p.generation++;
     r.p.trim = *trim;
+    r.p.hz = p->hz;
     r.commit = 0;
     r.crc = profile_crc(&r, offsetof(record_t, crc));
     unsigned marker = a + offsetof(record_t, commit);

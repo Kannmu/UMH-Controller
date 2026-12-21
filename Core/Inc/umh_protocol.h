@@ -34,7 +34,9 @@ enum opcode {
   CAL_START = 0x60,
   CAL_STATUS,
   CAL_READ,
-  CAL_COMMIT
+  CAL_COMMIT,
+  RES_START,
+  RES_STATUS
 };
 enum request_flags { NO_ACK = 1, WAIT_SYNC = 2 };
 enum result { OK, INVALID, BUSY, UNLOCKED, IO_ERROR, NOT_READY, UNSUPPORTED };
@@ -111,6 +113,12 @@ typedef struct {
   float distance_mm, rms_deg, gain_db;
   uint8_t amplitude[CHANNELS], bad[11], receivers; /* bit 7: evaluated; bits 0..3: qualified RX */
 } cal_status_t;
+typedef struct {
+  uint8_t state, progress, quality, receivers;
+  uint32_t saved_hz, test_hz, best_hz;
+  float score, peak, nominal, distance_mm;
+} resonance_t;
+WIRE_SIZE(resonance_t, 32);
 WIRE_SIZE(header_t, 12);
 WIRE_SIZE(direct_t, 8);
 WIRE_SIZE(sequence_t, 24);

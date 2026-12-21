@@ -8,7 +8,7 @@ static CCM struct {
   envelope_t cfg;
   uint32_t read, write, fraction;
   int32_t ppm_q16;
-  uint8_t phase;
+  uint8_t phase, divider;
   bool armed, started;
 } env;
 static atomic_uint space = ARENA_BYTES;
@@ -23,7 +23,7 @@ static int control(uint8_t phase, bool wait_edge)
 {
   uint8_t args[1] = {phase};
   env.phase = phase;
-  return transact(MOD_CTRL, 1 | (env.cfg.output_hz == 40000 ? 2 : 0) | (wait_edge ? 4 : 0), args, 1)
+  return transact(MOD_CTRL, 1 | (env.divider == 1 ? 2 : 0) | (wait_edge ? 4 : 0), args, 1)
              ? OK
              : IO_ERROR;
 }
@@ -35,7 +35,8 @@ int envelope_command(unsigned op, const uint8_t *p, unsigned n, packet_t *reply)
       return INVALID;
     memcpy(&cfg, p, sizeof cfg);
     if (cfg.input_hz < 1000 || cfg.input_hz > 192000 ||
-        (cfg.output_hz != 20000 && cfg.output_hz != 40000) || cfg.prebuffer < 32 ||
+        (cfg.output_hz != 20000 && cfg.output_hz != NOMINAL_HZ &&
+         cfg.output_hz != carrier_hz && cfg.output_hz != carrier_hz / 2) || cfg.prebuffer < 32 ||
         cfg.prebuffer > ARENA_BYTES / 2)
       return INVALID;
     int rc = decode_field(p + sizeof cfg, n - sizeof cfg, true);
@@ -43,6 +44,8 @@ int envelope_command(unsigned op, const uint8_t *p, unsigned n, packet_t *reply)
       return rc;
     // IDLE guarantees a stopped builder and empty FIFO. Do not clear an existing RGB setting here.
     envelope_clear();
+    // 20/40 kHz remain valid half/full selectors for v8 hosts.
+    env.divider = cfg.output_hz == NOMINAL_HZ || cfg.output_hz == carrier_hz ? 1 : 2;
     env.cfg = cfg;
     mode = ENVELOPE;
     return fixed_aperture();
@@ -98,12 +101,13 @@ static int service(uint32_t previous, bool wait_edge)
   if (link_status.fill < 512) {
     // Convert hardware occupancy to input samples before comparing it
     // with the host watermark. Filtering in Q16 retains sub-ppm motion.
-    int32_t queued =
-        ((uint32_t)link_status.fill * env.cfg.input_hz + env.cfg.output_hz / 2) / env.cfg.output_hz;
+    // Keep an exact 1:2 ratio even for odd integer carrier frequencies.
+    uint32_t input = env.cfg.input_hz * env.divider;
+    int32_t queued = ((uint32_t)link_status.fill * input + carrier_hz / 2) / carrier_hz;
     int32_t error = (int32_t)buffered() + queued - env.cfg.prebuffer;
     int32_t goal = error > 500 ? 2000 : error < -500 ? -2000 : 4 * error;
     env.ppm_q16 += (goal * 65536 - env.ppm_q16) / 16;
-    uint32_t step = (uint32_t)(65536.f * env.cfg.input_hz / env.cfg.output_hz *
+    uint32_t step = (uint32_t)(65536.f * input / carrier_hz *
                                    (1.f + env.ppm_q16 * (1e-6f / 65536.f)) +
                                0.5f);
     uint8_t samples[128];

@@ -20,7 +20,7 @@ void renderer_init(renderer_t *r, const trims_t *t)
 {
   r->trim = *t;
   r->count = 0;
-  r->scale = 1024.f * device.carrier_hz / sound_speed_um_per_s;
+  r->scale = 1024.f * carrier_hz / sound_speed_um_per_s;
   r->planar = true;
   for (unsigned i = 0; i < CHANNELS; i++) {
     const position_t *p = &device.coordinates[i];

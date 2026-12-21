@@ -7,6 +7,7 @@
 
 arena_t arena;
 uint8_t mode;
+uint32_t carrier_hz = NOMINAL_HZ;
 static field_t last;
 static int writes, kind, phase = 5, locked = 1;
 static source_t source;
@@ -253,7 +254,13 @@ static void test_sync(void)
   carrier_tracker_poll(&tracker, 36500);
   assert(tracker.flags == UMH_CARRIER_SYNC_LOSS_LATCHED);
   assert(tracker.losses == 1);
-  puts("PASS follower lock, counter wrap and loss");
+  carrier_hz = 38000;
+  carrier_tracker_arm(&tracker);
+  for (unsigned i = 0; i <= 32; i++)
+    carrier_tracker_edge(&tracker, i * 42510, i * 1000);
+  assert(carrier_tracker_delay(&tracker, 32000) == 73);
+  carrier_hz = NOMINAL_HZ;
+  puts("PASS follower lock, calibrated phase scale, counter wrap and loss");
 }
 int main(void)
 {

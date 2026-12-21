@@ -1,6 +1,7 @@
 """USB v8 acceptance test on a digital-only UMH-84. Requires pyserial."""
 
 import argparse
+from math import ceil
 from struct import Struct, pack, unpack, unpack_from
 from time import perf_counter, sleep
 
@@ -89,7 +90,7 @@ def gates(a):
             a.command(0x40, pack("<HH4B", 2, width, width, 64, flags, 0))
             a.command(0x42, bytes([0, 64]), expected=5)
             a.command(0x20, RAW)
-            sleep((2 + width * 64) * 25e-6 + 0.01)
+            sleep((2 + width * 64) / a.hz + 0.01)
             data = a.command(0x42, bytes([0, 64]))
             check(
                 len(data) == 64 * stride and a.command(0x42, bytes([0, 64])) == data,
@@ -104,7 +105,7 @@ def gates(a):
             values = unpack(f"<{len(data) // 2}h", data)
             check(
                 any(values)
-                and all(abs(x) <= 100 * width and x % 2 == 0 for x in values),
+                and all(abs(x) <= ceil(4e6 * width / a.hz) and (a.hz != 40000 or x % 2 == 0) for x in values),
                 "gate values",
             )
             a.command(0x41)
@@ -193,11 +194,11 @@ def duplex(a, flags, seconds):
             "sample header",
         )
         samples = unpack_from(f"<{n * stride // 2}h", data, 12)
-        check(max(samples) <= 100 and min(samples) >= -100, "sample range")
+        check(max(map(abs, samples)) <= ceil(4e6 / a.hz), "sample range")
         if first is None:
             first = t
         check(t == first, "origin changed")
-        last = (t + index * width * 25) & 0xFFFFFFFF
+        last = (t + round(index * width * 1e6 / a.hz)) & 0xFFFFFFFF
         total += n
 
     before = a.status()
@@ -213,13 +214,13 @@ def duplex(a, flags, seconds):
     a.command(0x41, on_data=consume)
     a.stop()
     span = (last - first) & 0xFFFFFFFF
-    check(abs(total * 25e-6 - seconds) < 0.05, "host time vs sample rate")
+    check(abs(total / a.hz - seconds) < 0.05, "host time vs sample rate")
     print(
         f"10 kHz + flags {flags}, {total} samples in ~{span / 1e6:.3f}s, missed {s[3] - before[3]}, load {s[5]}/1000"
     )
     check(
         span > 0
-        and abs(total * 25 - span) < 3200
+        and abs(total * 1e6 / a.hz - span) < 3200
         and s[6] == 2
         and s[7] & 2
         and not s[7] & 32
@@ -229,7 +230,7 @@ def duplex(a, flags, seconds):
 
 
 def envelopes(a):
-    for hz in (20000, 40000):
+    for hz in (a.hz // 2, a.hz):
         a.command(
             0x30, pack("<IHH", 48000, hz, 8192) + bytes([3, 0, 255, 0]) + bytes(4)
         )
@@ -311,7 +312,7 @@ def waiting(a):
         if env:
             a.command(
                 0x30,
-                pack("<IHH", 40000, 40000, 1024) + bytes([3, 0, 255, 0]) + bytes(4),
+                pack("<IHH", a.hz, a.hz, 1024) + bytes([3, 0, 255, 0]) + bytes(4),
             )
             a.command(0x31, flags=2, expected=5)
             a.send(0x32, bytes([16]) * 1024)
@@ -453,6 +454,8 @@ def main():
     with serial.Serial(args.port, 115200, timeout=1, write_timeout=4) as port:
         a = Board(port)
         profile = a.command(1)
+        a.hz = unpack_from("<I", profile, 12)[0]
+        check(36000 <= a.hz <= 44000, "carrier")
         check(
             len(profile) == 1040
             and unpack_from("<I", profile, 24)[0] == 65536
@@ -479,7 +482,7 @@ def main():
             for flags in (1, 3):
                 duplex(a, flags, args.seconds)
             envelopes(a)
-            for hz in (20000, 40000):
+            for hz in (a.hz // 2, a.hz):
                 steer(a, hz, min(args.seconds, 5))
             final = a.stopped()
             check(

@@ -1,14 +1,15 @@
 #include "carrier_sync_tracker.h"
 #include <string.h>
+#include "device_profile.h"
 
-// 256 slots per 1062.5 timer ticks, with guard bits for drift prediction.
+// Fixed phase denominator; scale the timer-tick numerator once per arm.
 #define PHASE_NUM_PER_TICK (512u * 4096u)
 #define PHASE_DEN_PER_STEP (2125u * 4096u)
 #define PHASE_NUM_PER_TURN (256u * PHASE_DEN_PER_STEP)
 #define MAX_ERROR_TICKS 64
 #define MAX_EDGE_GAP 4u
 
-_Static_assert(PHASE_NUM_PER_TURN + MAX_EDGE_GAP * MAX_ERROR_TICKS * PHASE_NUM_PER_TICK < UINT32_MAX,
+_Static_assert(PHASE_NUM_PER_TURN + MAX_EDGE_GAP * MAX_ERROR_TICKS * PHASE_NUM_PER_TICK * 11ull / 10 < UINT32_MAX,
                "one edge correction must fit in uint32_t");
 
 static uint32_t phase_add(uint32_t phase, int32_t delta)
@@ -44,6 +45,7 @@ void carrier_tracker_arm(umh_carrier_tracker_t *tracker)
   uint32_t losses = tracker->losses;
   memset(tracker, 0, sizeof(*tracker));
   tracker->losses = losses;
+  tracker->phase_per_tick = ((uint64_t)PHASE_NUM_PER_TICK * carrier_hz + NOMINAL_HZ / 2) / NOMINAL_HZ;
 }
 
 uint32_t carrier_tracker_age(const umh_carrier_tracker_t *tracker, uint32_t now_us)
@@ -98,7 +100,7 @@ void carrier_tracker_edge(umh_carrier_tracker_t *tracker, uint16_t ticks, uint32
   tracker->last_us = now_us;
 
 
-  tracker->phase_numerator = phase_add(tracker->phase_numerator, error * (int32_t)PHASE_NUM_PER_TICK);
+  tracker->phase_numerator = phase_add(tracker->phase_numerator, error * (int32_t)tracker->phase_per_tick);
   sample_q16 = error * 65536 / (int32_t)periods;
   if (tracker->consecutive < UMH_CARRIER_SYNC_ACQUIRE_PERIODS) {
     ++tracker->consecutive;
@@ -108,7 +110,7 @@ void carrier_tracker_edge(umh_carrier_tracker_t *tracker, uint16_t ticks, uint32
   } else {
     tracker->drift_ticks_q16 += (sample_q16 - tracker->drift_ticks_q16) / 32;
   }
-  tracker->phase_rate_per_us = (int32_t)((int64_t)tracker->drift_ticks_q16 * PHASE_NUM_PER_TICK /
+  tracker->phase_rate_per_us = (int32_t)((int64_t)tracker->drift_ticks_q16 * tracker->phase_per_tick /
                                         (65536u * UMH_CARRIER_SYNC_PERIOD_US));
 }
 

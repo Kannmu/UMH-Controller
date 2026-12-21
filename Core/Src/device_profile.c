@@ -2,9 +2,10 @@
 
 // Measured board, mic port plane at z=0. Index is the LPF us_tx bit.
 #define DEFAULT_SPEED 343000000u
+uint32_t carrier_hz = NOMINAL_HZ;
 uint32_t sound_speed_um_per_s = DEFAULT_SPEED;
 const umh_device_profile_t device = {
-  .model = "UMH-84", .version = 8, .channels = 84, .carrier_hz = 40000,
+  .model = "UMH-84", .version = 8, .channels = 84, .carrier_hz = NOMINAL_HZ,
   .timebase_hz = 1000000, .sound_speed_um_per_s = DEFAULT_SPEED,
   .arena_bytes = ARENA_BYTES, .coordinates = {
     { -26000, -35000, 7000 }, // 0

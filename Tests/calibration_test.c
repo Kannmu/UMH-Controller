@@ -12,6 +12,7 @@ static unsigned commits, errors, probes;
 static bool silent, abort_job, drop_focus;
 static unsigned weak_mics, focus_loss;
 static bool noisy_side, sparse_side, faint_side;
+static float peak_hz;
 static float height = 120.f;
 void fault(uint32_t f) { errors |= f; }
 bool cancelled(void) { return abort_job; }
@@ -56,11 +57,11 @@ uint32_t polar_read(uint8_t *phase)
 }
 // A parallel reflector above the transducer faces. Microphone phasors
 // differ, odd/even emitters have opposite errors, channel 7 has no response.
-int measure(const field_t *f, const sense_t *s, uint32_t burst)
+int measure(const field_t *f, const sense_t *s, uint32_t burst, uint32_t hz)
 {
   static const float mx[] = {-43.305f, 43.298f, 0, -.004f}, my[] = {24.994f, 24.994f, 0, -49.994f};
   int16_t *iq = arena.solver.capture.iq;
-  assert(s->flags == 0 && s->count <= 64 && burst >= 25 * (s->start + s->count * s->width));
+  assert(s->flags == 0 && s->count <= 64 && burst >= (1e6f / hz) * (s->start + s->count * s->width));
   probes++;
   memset(iq, 0, sizeof arena.solver.capture.iq);
   unsigned active = 0;
@@ -81,7 +82,7 @@ int measure(const field_t *f, const sense_t *s, uint32_t burst)
       float dx = .001f * p.x_um - mx[m], dy = .001f * p.y_um - my[m];
       float z = 2 * height + 7.f;
       float d = sqrtf(dx * dx + dy * dy + z * z);
-      float angle = UMH_TWO_PI * (d / 8.575f + f->ch[ch].phase / 256.f) + m * .35f +
+      float angle = UMH_TWO_PI * (d * hz / 343000.f + f->ch[ch].phase / 256.f) + m * .35f +
                     ((ch & 1) ? .45f : -.45f);
       if (weak_mics & (1u << m))
         angle += ch * 2.f;
@@ -91,8 +92,11 @@ int measure(const field_t *f, const sense_t *s, uint32_t burst)
         continue;
       float onset = d / .343f + 95.f;
       for (unsigned g = 0; g < s->count; g++) {
-        float t = 25.f * (s->start + g * s->step);
+        float t = (1e6f / hz) * (s->start + g * s->step);
         float a = f->ch[ch].level * 2.f * fminf(1.f, fmaxf(0.f, .5f + (t - onset) / 35.f));
+        float x = ((float)hz - peak_hz) / 650.f;
+        if (peak_hz)
+          a *= (40000.f / hz) / (1 + x * x);
         if (weak_mics & (1u << m))
           a /= 24.f;
         if (m == 3 && faint_side)
@@ -226,5 +230,25 @@ int main(void)
       assert(abs((int8_t)p.trim.ch[i].phase - ((i & 1) ? -18 : 18)) < 6);
   puts("PASS dual RX coverage, signal floor, shared phase, independent focus and commit");
   puts("PASS mirror fit, focus, bad channel, weak receivers, missing focus, weak echo and cancellation");
+  resonance_t r = {0};
+  peak_hz = 38200;
+  weak_mics = 0;
+  trims_t old = p.trim;
+  assert(resonance_run(&p, &r, true) && p.hz == 0 && commits == 5);
+  printf("Simulated peak = %u Hz, %.2f vs %.2f\n", r.best_hz, r.peak, r.nominal);
+  r = (resonance_t){0};
+  assert(resonance_run(&p, &r, false) && abs((int)p.hz - 38200) <= 25 && commits == 6);
+  assert(!memcmp(&p.trim, &old, sizeof old));
+  carrier_hz = p.hz;
+  c = (cal_status_t){0};
+  us_calibration_run(&p, &c);
+  assert(c.state == US_CAL_OK && commits == 7 && p.hz == carrier_hz);
+  silent = true;
+  r = (resonance_t){0};
+  assert(!resonance_run(&p, &r, false) && r.quality == CAL_Q_GEOM && commits == 7);
+  silent = false;
+  abort_job = true;
+  assert(!resonance_run(&p, &r, false) && commits == 7 && p.hz == carrier_hz);
+  puts("PASS sweep, dry run, trim retention, retuned mirror, silence and cancel");
   return 0;
 }

@@ -10,7 +10,13 @@
 #define CAL_CHANNELS CHANNELS
 #define CAL_MICS 4
 #define CAL_SRC_Z_MM 7.0f
-static float cal_k_wave_mm;
+static float cal_k_wave_mm, period_us;
+static uint32_t probe_hz;
+static void probe_frequency(uint32_t hz)
+{
+  probe_hz = hz;
+  period_us = 1e6f / hz;
+}
 static const umh_device_profile_t *cal_profile;
 static const float cal_mic_x_mm[CAL_MICS] = {-43.305f, 43.298f, 0.000f, -0.004f};
 static const float cal_mic_y_mm[CAL_MICS] = {24.994f, 24.994f, 0.000f, -49.994f};
@@ -88,13 +94,13 @@ static __attribute__((always_inline)) inline void cal_normalize_phasor(float *re
 
 #define CAL_ECHO_LEVEL 16u
 #define CAL_ECHO_REPEATS 4u /* opposite-phase pairs */
-#define CAL_ECHO_A_START 8u          /* A profile: 200 .. 1775 us           */
+#define CAL_ECHO_A_START 8u          /* A profile: 200 .. 1775 us nominal           */
 #define CAL_ECHO_A_GATES 64u
 #define CAL_ECHO_A_CHANNELS 6u
 #define CAL_ECHO_ONSET_LAT_US 95.0f /* t50 detector latency (bench)        */
 #define CAL_ECHO_B_GATES 16u
-#define CAL_ECHO_B_WIDTH 2u /* 50 us gates                         */
-#define CAL_ECHO_B_PRE 14u  /* B start = t_on - 350 us             */
+#define CAL_ECHO_B_WIDTH 2u /* nominal 50 us                         */
+#define CAL_ECHO_B_PRE 14u  /* nominal 350 us lead             */
 #define CAL_ECHO_CONE_H_MM 60.0f
 #define CAL_ECHO_MIN_RD_MM 14.0f
 #define CAL_ECHO_BASE_RATIO 0.6f
@@ -120,7 +126,7 @@ static uint8_t cal_echo_n[CAL_CHANNELS];
 typedef struct {
   float v_mm;     /* emitter plane -> reflector */
   float t_on_us;  /* echo t50 for h = 30 mm     */
-  uint16_t start; /* B gate start (25 us units) */
+  uint16_t start; /* B gate start (turns) */
   uint16_t quiet_ms;
   uint16_t base_mask; /* gates averaged as baseline */
   uint16_t echo_mask; /* gates averaged as echo     */
@@ -157,7 +163,7 @@ static float cal_sort_median(float *x, uint16_t n)
   return ((n & 1u) != 0u) ? x[n / 2u] : 0.5f * (x[n / 2u - 1u] + x[n / 2u]);
 }
 
-/* t50 of the echo step in a [gate][mic][I,Q] 25 us profile, in gates. */
+/* t50 of the echo step in a [gate][mic][I,Q] one-cycle profile, in gates. */
 static float cal_echo_onset(const float *prof, uint8_t mic, float *peak)
 {
   float dev[CAL_ECHO_A_GATES];
@@ -194,14 +200,14 @@ static float cal_echo_onset(const float *prof, uint8_t mic, float *peak)
 // Each profile is contiguous. Two carrier periods cover the FPGA build and
 // swap; leave ten and stop driving as soon as the final gate has settled.
 static int differential(field_t *f, uint16_t start, uint8_t width, uint8_t count,
-                        uint16_t quiet_ms, float *out)
+                        uint16_t quiet_ms, float *out, unsigned pairs)
 {
   sense_t config = {start, width, width, count, 0, 0};
-  uint32_t burst_us = (start + width * count + 10u) * 25u;
+  uint32_t burst_us = (uint32_t)ceilf((start + width * count + 10u) * period_us);
   const int16_t *iq = arena.solver.capture.iq;
   memset(out, 0, count * 8 * sizeof(float));
-  for (unsigned r = 0; r < 2u * CAL_ECHO_REPEATS; r++) {
-    if (measure(f, &config, burst_us))
+  for (unsigned r = 0; r < 2u * pairs; r++) {
+    if (measure(f, &config, burst_us, probe_hz))
       return -1;
     float sign = (r & 1) ? -1.f : 1.f;
     for (unsigned g = 0; g < count; g++)
@@ -214,7 +220,7 @@ static int differential(field_t *f, uint16_t start, uint8_t width, uint8_t count
     vTaskDelay(pdMS_TO_TICKS(quiet_ms));
   }
   for (unsigned k = 0; k < count * 8u; k++)
-    out[k] *= 0.5f / CAL_ECHO_REPEATS;
+    out[k] *= (0.5f / pairs) * ((float)probe_hz / NOMINAL_HZ); // counts per nominal PDM window
   return 0;
 }
 
@@ -223,7 +229,7 @@ static int cal_echo_single(uint8_t channel, uint16_t start, uint8_t width, uint8
 {
   field_t f = {0};
   f.ch[channel].level = CAL_ECHO_LEVEL;
-  return differential(&f, start, width, count, quiet_ms, out);
+  return differential(&f, start, width, count, quiet_ms, out, CAL_ECHO_REPEATS);
 }
 
 /* Stage A: table distance from the echo onset of a few ring channels. */
@@ -249,7 +255,7 @@ static int cal_echo_table(float c_mm_us, float *v_out, us_cal_progress_cb_t prog
       g = cal_echo_onset(prof, m, &peak);
       if (g < 0.0f || peak < 4.0f)
         continue;
-      t = ((float)CAL_ECHO_A_START + g) * 25.0f;
+      t = ((float)CAL_ECHO_A_START + g) * period_us;
       re = (t - CAL_ECHO_ONSET_LAT_US) * c_mm_us;
       if (re <= h)
         continue;
@@ -270,7 +276,7 @@ static int cal_echo_make_plan(float v_mm, float c_mm_us, cal_echo_plan_t *plan)
   uint8_t g, nb = 0u, ne = 0u;
   plan->v_mm = v_mm;
   plan->t_on_us = cal_echo_path_mm(30.0f, v_mm) / c_mm_us + CAL_ECHO_ONSET_LAT_US;
-  start = (int32_t)lroundf(plan->t_on_us / 25.0f) - (int32_t)CAL_ECHO_B_PRE;
+  start = (int32_t)lroundf(plan->t_on_us / period_us) - (int32_t)CAL_ECHO_B_PRE;
   if (start < 6)
     start = 6;
   plan->start = (uint16_t)start;
@@ -283,8 +289,8 @@ static int cal_echo_make_plan(float v_mm, float c_mm_us, cal_echo_plan_t *plan)
   plan->base_mask = 0u;
   plan->echo_mask = 0u;
   for (g = 0u; g < CAL_ECHO_B_GATES; ++g) {
-    float t0 = (float)(plan->start + (uint16_t)g * CAL_ECHO_B_WIDTH) * 25.0f;
-    float t1 = t0 + (float)CAL_ECHO_B_WIDTH * 25.0f;
+    float t0 = (float)(plan->start + (uint16_t)g * CAL_ECHO_B_WIDTH) * period_us;
+    float t1 = t0 + (float)CAL_ECHO_B_WIDTH * period_us;
     if (t0 >= plan->t_on_us - 300.0f && t1 <= plan->t_on_us - 50.0f) {
       plan->base_mask |= (uint16_t)(1u << g);
       ++nb;
@@ -399,7 +405,7 @@ static int cal_echo_focus(const cal_echo_plan_t *plan, const uint8_t *phase_byte
   for (i = 0u; i < CAL_ECHO_VERIFY_CHANNELS; ++i)
     frame.ch[chans[i]].level = CAL_ECHO_VERIFY_LEVEL;
   if (differential(&frame, plan->start, CAL_ECHO_B_WIDTH, CAL_ECHO_B_GATES, plan->quiet_ms,
-                   arena.solver.gates) != 0)
+                   arena.solver.gates, CAL_ECHO_REPEATS) != 0)
     return -2;
   cal_echo_reduce(plan, arena.solver.gates, d_re, d_im, NULL, NULL);
   *mag_out = umh_sqrtf(d_re[mic] * d_re[mic] + d_im[mic] * d_im[mic]);
@@ -430,7 +436,8 @@ static int cal_echo_run(const umh_device_profile_t *profile, us_cal_progress_cb_
   cal_profile = profile;
   c_mm_s = sound_speed_um_per_s * 1.0e-3f;
   c_mm_us = c_mm_s * 1.0e-6f;
-  cal_k_wave_mm = UMH_TWO_PI * (float)profile->carrier_hz / c_mm_s;
+  probe_frequency(carrier_hz);
+  cal_k_wave_mm = UMH_TWO_PI * carrier_hz / c_mm_s;
 
   cal_report(progress, context, US_CAL_MEASURE, 1u);
   /* ---- A: reflector distance ------------------------------------------ */
@@ -812,4 +819,167 @@ void us_calibration_run(profile_t *p, cal_status_t *status)
     state = US_CAL_OK;
   status->progress = 100;
   status->state = state;
+}
+
+// Keep physical time windows fixed while the sample period varies. Give
+// boundary gates proportional weight: adding a whole gate at once can
+// create false peaks on the rising edge of a narrow-band transducer.
+static void sweep_window(const cal_echo_plan_t *plan, float begin, float end, float *out)
+{
+  const float span = CAL_ECHO_B_WIDTH * period_us;
+  float total = 0;
+  memset(out, 0, 8 * sizeof(float));
+  for (unsigned g = 0; g < CAL_ECHO_B_GATES; g++) {
+    float t = plan->start * period_us + g * span - plan->t_on_us;
+    float w = fminf(end, t + span) - fmaxf(begin, t);
+    if (w <= 0)
+      continue;
+    total += w;
+    for (unsigned j = 0; j < 8; j++)
+      out[j] += w * arena.solver.gates[8 * g + j];
+  }
+  for (unsigned j = 0; j < 8; j++)
+    out[j] /= total;
+}
+
+// Probe each active TX separately, so a change of wavelength cannot steer
+// a combined beam past a microphone or bias the result via stale trims.
+// Integrate echo power (not phase) over the same aperture at every point.
+static bool resonance_point(const trims_t *trim, resonance_t *s, uint32_t hz, unsigned *coverage)
+{
+  cal_echo_plan_t plan;
+  probe_frequency(hz);
+  if (cal_echo_make_plan(s->distance_mm, sound_speed_um_per_s * 1e-9f, &plan))
+    return false;
+  unsigned good[CAL_MICS] = {0}, n = 0;
+  float power = 0;
+  *coverage = 0;
+  for (unsigned i = 0; i < CHANNELS; ++i) {
+    if (!trim->ch[i].enabled)
+      continue;
+    field_t f = {0};
+    f.ch[i].level = 8; // keep the centre RX linear across the sweep
+    if (cancelled() || differential(&f, plan.start, CAL_ECHO_B_WIDTH, CAL_ECHO_B_GATES,
+                                    plan.quiet_ms, arena.solver.gates, 1))
+      return false;
+    float base[8], echo[8];
+    sweep_window(&plan, -280.f, -70.f, base);
+    sweep_window(&plan, 160.f, 380.f, echo);
+    bool covered = false;
+    for (unsigned m = 0; m < CAL_MICS; ++m) {
+      unsigned j = 2 * m;
+      float x = echo[j] - base[j], y = echo[j + 1] - base[j + 1];
+      float p = x * x + y * y;
+      float b = base[j] * base[j] + base[j + 1] * base[j + 1];
+      float e = echo[j] * echo[j] + echo[j + 1] * echo[j + 1];
+      power += p;
+      if (b < CAL_ECHO_BASE_RATIO * CAL_ECHO_BASE_RATIO * e && p >= 36.f) {
+        good[m]++;
+        covered = true;
+      }
+    }
+    *coverage += covered;
+    ++n;
+  }
+  s->receivers = 0;
+  for (unsigned m = 0; m < CAL_MICS; ++m)
+    if (good[m] >= CAL_ECHO_PASS_MIC_PAIRS)
+      s->receivers |= 1u << m;
+  s->score = n ? umh_sqrtf(power / n) : 0.f;
+  s->test_hz = hz;
+  if (hz == NOMINAL_HZ)
+    s->nominal = s->score;
+  return !cancelled();
+}
+
+static bool reject_sweep(resonance_t *s, unsigned reason)
+{
+  s->quality = reason;
+  fault(FAULT_CAL);
+  return false;
+}
+
+bool resonance_run(profile_t *p, resonance_t *s, bool dry_run)
+{
+  cal_profile = &device;
+  s->state = US_CAL_MEASURE;
+  // The old carrier can itself be off resonance. Retry ranging on either
+  // side before rejecting the geometry, never infer distance from silence.
+  const uint32_t ranging[] = {carrier_hz, 38000, 42000};
+  for (unsigned i = 0; i < 3; i++) {
+    probe_frequency(ranging[i]);
+    int rc = cal_echo_table(sound_speed_um_per_s * 1e-9f, &s->distance_mm, NULL, NULL);
+    if (rc == -1 || cancelled())
+      return reject_sweep(s, CAL_Q_MEASURE);
+    if (!rc && s->distance_mm >= CAL_ECHO_V_MIN_MM && s->distance_mm <= CAL_ECHO_V_MAX_MM)
+      break;
+    if (i == 2)
+      return reject_sweep(s, CAL_Q_GEOM);
+  }
+  float floor = 1e9f;
+  unsigned coverage;
+  for (uint32_t hz = MIN_HZ; hz <= MAX_HZ; hz += 250) {
+    if (!resonance_point(&p->trim, s, hz, &coverage))
+      return reject_sweep(s, CAL_Q_MEASURE);
+    floor = fminf(floor, s->score);
+    if (s->score > s->peak) {
+      s->peak = s->score;
+      s->best_hz = hz;
+    }
+    s->progress = 2 + (hz - MIN_HZ) * 48 / (MAX_HZ - MIN_HZ);
+  }
+  if (s->peak < 9.f || s->peak < 1.15f * floor)
+    return reject_sweep(s, CAL_Q_LEVEL);
+  if (s->best_hz <= MIN_HZ || s->best_hz >= MAX_HZ)
+    return reject_sweep(s, CAL_Q_FIT);
+
+  // Reverse the scan to catch moving reflectors and temperature drift.
+  // Select by mean power over both passes, not a single lucky peak.
+  uint32_t lo = s->best_hz - 250, first = 0;
+  float scores[21], best = 0;
+  s->state = US_CAL_SOLVE;
+  for (unsigned i = 0; i < 42; ++i) {
+    unsigned j = i < 21 ? i : 41 - i;
+    if (!resonance_point(&p->trim, s, lo + j * 25, &coverage))
+      return reject_sweep(s, CAL_Q_MEASURE);
+    if (i < 21) {
+      scores[j] = s->score;
+      if (scores[j] > scores[first])
+        first = j;
+    } else {
+      float mean = .5f * (scores[j] * scores[j] + s->score * s->score);
+      if (mean > best) {
+        best = mean;
+        s->best_hz = s->test_hz;
+        s->peak = umh_sqrtf(mean);
+      }
+    }
+    s->progress = 51 + i;
+  }
+  if (s->best_hz == lo || s->best_hz == lo + 500 ||
+      fabsf((float)s->best_hz - (lo + first * 25)) > 150.f)
+    return reject_sweep(s, CAL_Q_FIT);
+  s->state = US_CAL_VERIFY;
+  if (!resonance_point(&p->trim, s, NOMINAL_HZ, &coverage) ||
+      !resonance_point(&p->trim, s, s->best_hz, &coverage))
+    return reject_sweep(s, CAL_Q_MEASURE);
+  s->progress = 98;
+  if (!s->receivers || !(s->receivers & (s->receivers - 1)) || coverage < CAL_ECHO_PASS_COVERED)
+    return reject_sweep(s, CAL_Q_MICS);
+  if (s->score < 9.f || fabsf(s->score - s->peak) > .12f * s->peak || s->score < .98f * s->nominal)
+    return reject_sweep(s, CAL_Q_VERIFY);
+  if (cancelled())
+    return reject_sweep(s, CAL_Q_MEASURE);
+  if (!dry_run && p->hz != s->best_hz) {
+    s->state = US_CAL_WRITE;
+    profile_t next = *p;
+    next.hz = s->best_hz;
+    if (!profile_commit(&next, &next.trim)) {
+      fault(FAULT_NV);
+      s->quality = 8;
+      return false;
+    }
+    *p = next;
+  }
+  return true;
 }

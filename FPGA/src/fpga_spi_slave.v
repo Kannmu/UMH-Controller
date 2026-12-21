@@ -8,7 +8,7 @@ module fpga_spi_slave(
     output reg [7:0] op, flags, data, output reg [47:0] args,
     output reg [7:0] address, output reg staging, push,
     output wire commit, output reg seek, advance, output reg [23:0] grb,
-    input wire timeout);
+    input wire timeout, tunable);
     reg [2:0] bitno;
     reg [6:0] shift;
     reg [7:0] incoming;
@@ -83,12 +83,14 @@ module fpga_spi_slave(
             if (pos == 1) begin
                 flags <= incoming;
                 case (op)
-                    0,3,4,5,7,9,10: expected <= 12;
+                    0,3,4,5,7,9,10,11: expected <= 12;
                     1: expected <= incoming[0] ? 8'd175 : 8'd172;
                     2: expected <= 88;
                     default: expected <= 0;
                 endcase
             end
+            if (op == 11 && pos == 10)
+                allowed <= tunable && args[15:0] >= 36000 && args[15:0] <= 44000;
             if (pos == 2) seq[7:0] <= incoming;
             if (pos == 3) begin seq[15:8] <= incoming; address <= 0; end
             if (pos >= 4 && pos < 10) args <= {incoming,args[47:8]};

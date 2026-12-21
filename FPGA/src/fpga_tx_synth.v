@@ -15,28 +15,31 @@ module umh_toggle_ram84 (
     end
 endmodule
 
-module fpga_tx_synth(input wire clk, stop, fade, load, full, set_mod, guard, fire, realign, staging, push,
+module fpga_tx_synth(input wire clk, stop, fade, load, full, set_mod, guard, fire, realign, tune, input wire [15:0] hz, output wire [1:0] quadrant,
+    input wire staging, push,
     input wire [7:0] address, data, flags, offset,
     output wire prepared, idle, credit, output reg running, modulating,
     output wire [10:0] fill, output reg underrun,
     output reg period_start, swap_now, output reg [83:0] us_tx);
-    localparam [23:0] CARRIER_STEP = 24'd2684355;
-    reg [23:0] frac = 0;
-    wire [24:0] sum = {1'b0,frac} + CARRIER_STEP;
+    // 64 MHz / 256 slots. Signed residue avoids a comparator in the
+    // feedback path. Keep the fractional carry even across whole turns.
+    reg [15:0] frequency = 40000;
+    reg [18:0] frac = -19'd250000;
+    wire advance = !frac[18];
     reg [7:0] phase = 0;
+    assign quadrant = phase[7:6];
     reg step = 0, wrap = 0, bank = 0, pending = 0;
     reg arm = 0, held = 0, trigger = 0;
     wire flip = wrap && pending && !held;
     assign prepared = held && pending;
-    // The rounded DDS increment overshoots by 704 units per 1600 clocks.
-    // Discard just this residue at wrap for exactly 100 PDM samples/period.
     always @(posedge clk) begin
-        frac <= sum[24] && &phase ? 24'd0 : sum[23:0];
-        step <= sum[24];
-        wrap <= sum[24] && &phase;
-        if (sum[24]) phase <= phase + 1'b1;
-        if (realign) begin
-            phase <= 0; frac <= 0; step <= 1; wrap <= 1;
+        frac <= frac + (advance ? {3'b0,frequency} - 19'd250000 : {3'b0,frequency});
+        step <= advance;
+        wrap <= advance && &phase;
+        if (advance) phase <= phase + 1'b1;
+        if (tune) frequency <= hz;
+        if (realign || tune) begin
+            phase <= 0; frac <= {3'b0,(tune ? hz : frequency)} - 19'd250000; step <= 1; wrap <= 1;
         end
     end
     (* syn_ramstyle="block_ram" *) reg [7:0] fifo [0:1023];

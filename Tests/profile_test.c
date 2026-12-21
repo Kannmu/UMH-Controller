@@ -49,6 +49,14 @@ int main(void)
   assert(profile_crc("123456789", 9) == 0xCBF43926u);
   defaults(&p);
   assert(!profile_load(&p));
+  uint32_t legacy[68] = {0x38484D55u, 42};
+  legacy[66] = profile_crc(legacy, 264);
+  legacy[67] = 0xA55A38C3u;
+  memcpy(mem, legacy, sizeof legacy);
+  assert(profile_load(&p) && p.generation == 42 && p.hz == 0);
+  memset(mem, 0, sizeof mem);
+  defaults(&p);
+  p.hz = 38250;
   budget = 1000;
   assert(profile_commit(&p, &p.trim));
   p.trim.ch[0].phase = 55;
@@ -57,15 +65,15 @@ int main(void)
   memcpy(backup, mem, sizeof mem);
   trims_t next = p.trim;
   next.ch[0].phase = 66;
-  for (budget = 0; budget < 276;) {
+  for (budget = 0; budget < 280;) {
     int cut = budget;
     memcpy(mem, backup, sizeof mem);
     assert(!profile_commit(&p, &next));
-    assert(profile_load(&p) && p.generation == 2 && p.trim.ch[0].phase == 55);
+    assert(profile_load(&p) && p.generation == 2 && p.trim.ch[0].phase == 55 && p.hz == 38250);
     budget = cut + 1;
   }
   assert(profile_commit(&p, &next) && p.generation == 3);
   mem[24] ^= 1;
   assert(profile_load(&p) && p.generation == 2);
-  puts("PASS CRC, both copies and all 276 interrupted commit boundaries");
+  puts("PASS CRC, both copies and all 280 interrupted commit boundaries");
 }

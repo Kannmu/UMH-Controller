@@ -64,6 +64,9 @@ static int arm_tx(void)
 }
 
 static cal_status_t cal;
+static resonance_t resonance;
+static bool dry_run, tuned;
+static uint32_t fpga_hz, batch_us = 400;
 static profile_t profile;
 static trims_t requested;
 static unsigned job;
@@ -82,7 +85,7 @@ static _Atomic(command_t *) command;
 typedef struct {
   const field_t *field;
   const sense_t *sense;
-  uint32_t burst;
+  uint32_t burst, hz;
   int rc;
 } probe_t;
 static _Atomic(probe_t *) probe;
@@ -130,8 +133,8 @@ void status_snapshot(status_t *s)
                   sensing.width ? sensing.flags | 0x80 : 0,
                   carrier_sync_mode(),
                   carrier_sync_phase(&phase),
-                  cal.state,
-                  cal.progress};
+                  job == RES_START ? resonance.state : cal.state,
+                  job == RES_START ? resonance.progress : cal.progress};
   taskEXIT_CRITICAL();
 }
 int route(const packet_t *req, packet_t *reply)
@@ -143,11 +146,11 @@ int route(const packet_t *req, packet_t *reply)
     ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
   return ticket.rc;
 }
-int measure(const field_t *f, const sense_t *s, uint32_t burst_us)
+int measure(const field_t *f, const sense_t *s, uint32_t burst_us, uint32_t hz)
 {
   if (abort_cal)
     return -1;
-  probe_t ticket = {f, s, burst_us, 0};
+  probe_t ticket = {f, s, burst_us, hz, 0};
   probe = &ticket;
   xTaskNotifyGive(rt);
   // Consume the completion even if the higher-priority owner has already replied.
@@ -162,7 +165,9 @@ static void sys_ops(void *arg)
     if (job == CAL_START) {
       us_calibration_run(&profile, &cal);
       job_ok = cal.state == US_CAL_OK;
-    } else if (job == CAL_COMMIT)
+    } else if (job == RES_START)
+      job_ok = resonance_run(&profile, &resonance, dry_run);
+    else if (job == CAL_COMMIT)
       job_ok = profile_commit(&profile, &requested);
     else
       job_ok = profile_load(&profile);
@@ -170,18 +175,48 @@ static void sys_ops(void *arg)
     xTaskNotifyGive(rt);
   }
 }
+// Confirm the sequence echo before allowing another emission. An older
+// FPGA rejects SET_CARRIER: never advertise a frequency we failed to apply.
+static bool tune(uint32_t hz)
+{
+  if (hz == fpga_hz)
+    return true;
+  fpga_hz = 0;
+  if (hz < MIN_HZ || hz > MAX_HZ || !transact(SET_CARRIER, 0, &hz, 2) ||
+      !transact(SPI_STATUS, 0, NULL, 0))
+    return false;
+  fpga_hz = hz;
+  return true;
+}
 static void finish_job(void)
 {
-  if (!job_ok && job != CAL_START)
+  if (!job_ok && job != CAL_START && job != RES_START)
     fault(FAULT_NV);
   if (job == CAL_COMMIT) {
     cal.state = job_ok ? US_CAL_OK : US_CAL_FAIL;
     cal.progress = 100;
   }
-  if (job == CAL_START) {
+  if (job == CAL_START || job == RES_START) {
     bool stopped = sense_start(NULL);
     if (!program_guard(false) || !stopped)
       fault(FAULT_SPI);
+  }
+  uint32_t hz = profile.hz ? profile.hz : NOMINAL_HZ;
+  tuned = tune(hz);
+  if (tuned) {
+    if (carrier_hz != hz)
+      cal = (cal_status_t){0}; // old distance/verification belong to the previous carrier
+    carrier_hz = hz;
+    batch_us = 16000000u / hz;
+  } else {
+    fault(FAULT_SPI);
+    job_ok = false;
+    resonance.quality |= CAL_Q_MEASURE;
+  }
+  resonance.saved_hz = profile.hz;
+  if (job == RES_START) {
+    resonance.progress = 100;
+    resonance.state = job_ok ? US_CAL_OK : US_CAL_FAIL;
   }
   renderer_init(&renderer, &profile.trim);
   generation = profile.generation;
@@ -191,9 +226,11 @@ static void finish_job(void)
 }
 static int start_job(unsigned op)
 {
-  if (!loaded || job || mode != IDLE || sensing.width)
+  if (!loaded || !tuned || job || mode != IDLE || sensing.width)
     return BUSY;
-  if (op == CAL_START) {
+  if (op == CAL_START || op == RES_START) {
+    if (op == RES_START && carrier_sync_mode() != UMH_CARRIER_SYNC_OFF)
+      return BUSY;
     if (link_status.fading)
       return BUSY;
     uint8_t phase;
@@ -203,7 +240,10 @@ static int start_job(unsigned op)
       return NOT_READY;
     if (!program_guard(true))
       return IO_ERROR;
-    cal = (cal_status_t){.state = US_CAL_WAIT};
+    if (op == RES_START)
+      resonance = (resonance_t){.state = US_CAL_WAIT, .saved_hz = profile.hz};
+    else
+      cal = (cal_status_t){.state = US_CAL_WAIT};
     memset(&arena.solver, 0, sizeof arena.solver);
     abort_cal = false;
     mode = CALIBRATING;
@@ -267,7 +307,7 @@ static void service_probe(void)
   if (!probing) {
     target.field = *t->field;
     output_options(255, false);
-    if (!credit() || !sense_start(t->sense)) {
+    if (!tune(t->hz) || !credit() || !sense_start(t->sense)) {
       failure(IO_ERROR);
       return;
     }
@@ -320,7 +360,7 @@ static int configure_sense(const sense_t *s, bool edge)
   return OK;
 }
 // Coalesce 16 carrier periods at full rate, independent of the TX scheduler.
-enum { BATCH_CYCLES = 16, BATCH_US = BATCH_CYCLES * 25 };
+enum { BATCH_CYCLES = 16 };
 static int drain(uint32_t previous)
 {
   // Every SPI transfer already carries a coherent watermark. A TX during
@@ -366,10 +406,19 @@ static int dispatch(const packet_t *req, packet_t *out)
     if (n)
       return INVALID;
     return stop_all() ? OK : IO_ERROR;
+  case RES_STATUS:
+    if (n)
+      return INVALID;
+    memcpy(out->data, &resonance, sizeof resonance);
+    out->h.bytes = sizeof resonance;
+    return OK;
   case DESCRIBE: {
+    if (!loaded || !tuned)
+      return NOT_READY;
     if (n)
       return INVALID;
     memcpy(out->data, &device, sizeof device);
+    memcpy(out->data + offsetof(umh_device_profile_t, carrier_hz), &carrier_hz, 4);
     memcpy(out->data + offsetof(umh_device_profile_t, sound_speed_um_per_s), &sound_speed_um_per_s,
            4);
     memcpy(out->data + offsetof(umh_device_profile_t, generation), &generation, 4);
@@ -412,9 +461,10 @@ static int dispatch(const packet_t *req, packet_t *out)
     out->h.bytes = sizeof renderer.trim;
     return OK;
   }
-  if (job || !loaded)
+  if (job || !loaded || !tuned)
     return op == ENV_FEED ? NOT_READY : BUSY;
   if (link_status.fading && (op == DIRECT || op == SEQ_BEGIN || op == GUARD || op == CAL_START ||
+                             op == RES_START ||
                              op == ENV_BEGIN || op == SYNC_SET || op == MIC_START)) {
     if (!transact(SPI_STATUS, 0, NULL, 0))
       return IO_ERROR;
@@ -431,6 +481,11 @@ static int dispatch(const packet_t *req, packet_t *out)
     memcpy(&c, p, n);
     return carrier_sync_configure(&c) ? INVALID : OK;
   }
+  case RES_START:
+    if (n > 1 || (n && p[0] > 1))
+      return INVALID;
+    dry_run = n && p[0];
+    return start_job(op);
   case CAL_START:
     return n ? INVALID : start_job(op);
   case CAL_COMMIT:
@@ -647,8 +702,8 @@ static void rt_engine(void *arg)
     if (!wait_rx && (sensing.flags & CONTINUOUS)) {
       if (drain(previous))
         failure(IO_ERROR);
-      if (wait > BATCH_US)
-        wait = BATCH_US;
+      if (wait > batch_us)
+        wait = batch_us;
     }
     if (start - last_heartbeat >= 10000) {
       last_heartbeat = start;
